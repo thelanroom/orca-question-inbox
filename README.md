@@ -28,6 +28,12 @@ in the terminal, or typed something unrelated.
    that folder.
 3. Link `skill/ask-owner` into your agent's skills folder.
 
+## Tests
+
+`orca plugin test .` runs the card lifecycle over the real worker (card files in a temporary
+folder, a stand-in Orca host and a stand-in `orca` CLI) and the card command's refusals. The
+panel and the detail tab have no tests.
+
 ## Limits
 
 - Claude Code agents in local Orca terminals only.
@@ -35,5 +41,3 @@ in the terminal, or typed something unrelated.
   host's own `terminal.sendText` reaches only the focused worktree.
 - An agent whose terminal closed stays under "Stopped" until the plugin restarts, unless it had
   an open card.
-- No automated tests yet: the flows were checked by hand with `orca plugin dev emit` and
-  `dev hook`.

@@ -1,0 +1,98 @@
+// The card command: what it refuses, and the file it writes.
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { assert, test } from 'orca/testing'
+import { validate } from '../bin/ask-owner.mjs'
+
+const CLI = join(import.meta.dirname, '..', 'bin', 'ask-owner.mjs')
+const good = () => ({
+  summary: 'Merge the fix now, or wait for the phone check?',
+  detail: 'The fix is done and the tests pass.',
+  questions: [{ question: 'Merge?', options: [{ label: 'Merge now', effect: 'Merges today.' }, { label: 'Wait', effect: 'Waits a day.' }], recommended: 1, why: 'Small change.' }],
+  media: [] as string[]
+})
+
+function run(input: unknown, env: Record<string, string>) {
+  const root = mkdtempSync(join(tmpdir(), 'ask-owner-'))
+  const cards = join(root, 'cards')
+  writeFileSync(join(root, 'in.json'), JSON.stringify(input))
+  const once = () => spawnSync(process.execPath, [CLI, join(root, 'in.json')],
+    { encoding: 'utf8', env: { PATH: process.env.PATH ?? '', QUESTION_INBOX_DIR: cards, ...env } })
+  return { once, cards, done: () => rmSync(root, { recursive: true, force: true }) }
+}
+const ORCA_ENV = { ORCA_TERMINAL_HANDLE: 'term_9', ORCA_WORKSPACE_ID: 'repo::/repo/x' }
+
+test('a complete card passes', () => {
+  assert.deepEqual(validate(good()), [])
+})
+
+test('a card is refused with every reason at once', () => {
+  const errors = validate({
+    summary: 'x'.repeat(201), detail: ' ',
+    questions: [{ question: '', options: [{ label: 'Only one', effect: '' }], recommended: 1, why: 'w' }],
+    media: ['relative.png', '/tmp/notes.txt', '/no/such/file.png']
+  })
+  assert.equal(errors.length, 7)
+  assert.match(errors.join('\n'), /relative\.png must be an absolute path/)
+  assert.match(errors.join('\n'), /notes\.txt must be an absolute path to a picture or video/)
+  assert.match(errors.join('\n'), /summary: at most 200/)
+  assert.match(errors.join('\n'), /detail: required/)
+  assert.match(errors.join('\n'), /questions\[0\]\.question: required/)
+  assert.match(errors.join('\n'), /questions\[0\]\.options: 2 to 4/)
+  assert.match(errors.join('\n'), /does not exist/)
+})
+
+test('a summary of three lines, five options, a missing recommendation or why are refused', () => {
+  const card = good()
+  card.summary = 'one\ntwo\nthree'
+  assert.match(validate(card).join(), /two lines/)
+  const many = good()
+  many.questions[0].options = Array.from({ length: 5 }, (_, i) => ({ label: `o${i}`, effect: 'e' }))
+  assert.match(validate(many).join(), /options: 2 to 4/)
+  const noPick = good()
+  noPick.questions[0].recommended = 3
+  assert.match(validate(noPick).join(), /recommended/)
+  const noWhy = good()
+  noWhy.questions[0].why = ''
+  assert.match(validate(noWhy).join(), /why: required/)
+  assert.match(validate({ ...good(), questions: [] }).join(), /questions: 1 to 4/)
+})
+
+test('the command writes numbered card files that carry the asking terminal', () => {
+  const t = run(good(), ORCA_ENV)
+  try {
+    const first = t.once()
+    assert.equal(first.status, 0)
+    assert.match(first.stdout, /Card 1 filed\. End your turn now/)
+    assert.match(t.once().stdout, /Card 2 filed/)
+    const card = JSON.parse(readFileSync(join(t.cards, '2.qcard.json'), 'utf8'))
+    assert.equal(card.state, 'open')
+    assert.equal(card.terminalId, 'term_9')
+    assert.equal(card.workspaceId, 'repo::/repo/x')
+    assert.equal(card.questions[0].options[1].label, 'Wait')
+  } finally {
+    t.done()
+  }
+})
+
+test('a refused card writes nothing and exits 1; outside Orca the command exits 2', () => {
+  const bad = run({ ...good(), detail: '' }, ORCA_ENV)
+  try {
+    const result = bad.once()
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /Card refused:\n- detail: required/)
+    assert.throws(() => readFileSync(join(bad.cards, '1.qcard.json')))
+  } finally {
+    bad.done()
+  }
+  const outside = run(good(), {})
+  try {
+    const result = outside.once()
+    assert.equal(result.status, 2)
+    assert.match(result.stderr, /Not in an Orca terminal/)
+  } finally {
+    outside.done()
+  }
+})

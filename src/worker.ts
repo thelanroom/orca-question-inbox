@@ -9,19 +9,25 @@ import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { Card, CardRow, DialogRow, Inbox, WaitingRow } from './protocol'
 
-const DIR = process.env.QUESTION_INBOX_DIR ?? join(homedir(), '.orca-question-inbox', 'cards')
 // Answers are JSON capped at 1 MiB; 512 KiB of bytes is ~683 KiB of base64.
 const CHUNK = 512 * 1024
 const HISTORY = 50
 const GONE_MS = 60_000
 const APP_CLI = '/Applications/Orca.app/Contents/Resources/bin/orca'
-const ORCA = existsSync(APP_CLI) ? APP_CLI : 'orca'
+
+let stop = (): void => {}
+export function deactivate(): void {
+  stop()
+}
 
 type AgentState = 'working' | 'blocked' | 'waiting' | 'done'
 type Agent = { state: AgentState; title: string; workspaceId: string | null; since: number }
 type Dialog = { callId?: string; since: number; questions: DialogRow['questions'] }
 
 export default function activate(orca: OrcaWorkerApi): void {
+  // Read here, not at import, so a test can point them at a temporary folder and a stand-in CLI.
+  const DIR = process.env.QUESTION_INBOX_DIR ?? join(homedir(), '.orca-question-inbox', 'cards')
+  const ORCA = process.env.QUESTION_INBOX_ORCA ?? (existsSync(APP_CLI) ? APP_CLI : 'orca')
   const cards = new Map<string, Card>()
   const agents = new Map<string, Agent>()
   const dialogs = new Map<string, Dialog>()
@@ -160,6 +166,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.events.on('agent.status.changed', async (e) => {
     if (!e.terminalId) return
+    await ready
     const before = agents.get(e.terminalId)
     agents.set(e.terminalId, {
       state: e.state, title: e.title ?? before?.title ?? 'agent', workspaceId: e.workspaceListId ?? before?.workspaceId ?? null,
@@ -198,11 +205,14 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   orca.panels.handle('inbox.get', async () => {
+    await ready
+    await scan()
     await sweep()
     return inbox()
   })
 
   orca.panels.handle('card.send', async ({ id, choices, note }) => {
+    await ready
     const card = cards.get(id)
     if (!card || card.state !== 'open') throw new Error('This card is no longer open.')
     if (card.questions.some((_, i) => choices[i] == null) && !note.trim()) throw new Error('Pick an answer for every question, or write a note.')
@@ -258,13 +268,23 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   let timer: ReturnType<typeof setTimeout> | undefined
-  void (async () => {
+  let stopped = false
+  stop = () => {
+    stopped = true
+  }
+  const ready = (async () => {
     await mkdir(DIR, { recursive: true })
     await loadWorkspaces().catch((e) => orca.log(`workspace list failed: ${e}`))
     await scan()
-    watch(DIR, () => {
+    // Deactivated while starting: a watcher opened now would never be closed.
+    if (stopped) return
+    const watcher = watch(DIR, () => {
       clearTimeout(timer)
       timer = setTimeout(() => void scan(), 200)
     })
+    stop = () => {
+      clearTimeout(timer)
+      watcher.close()
+    }
   })()
 }

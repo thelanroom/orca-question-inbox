@@ -120,7 +120,10 @@ export function startLocal(orca: OrcaWorkerApi, options: LocalOptions): Local {
 
   async function scan(): Promise<void> {
     await mkdir(DIR, { recursive: true })
-    for (const name of await readdir(DIR)) {
+    const names = await readdir(DIR)
+    // A card file deleted by hand leaves the lists.
+    for (const id of cards.keys()) if (!names.includes(`${id}.qcard.json`)) cards.delete(id)
+    for (const name of names) {
       if (!name.endsWith('.qcard.json')) continue
       try {
         const card = JSON.parse(await readFile(join(DIR, name), 'utf8')) as Card

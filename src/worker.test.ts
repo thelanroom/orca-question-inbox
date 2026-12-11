@@ -248,6 +248,19 @@ test('media is read in chunks, and only for files a card lists', async () => {
   await assert.rejects(worker.request('media.read', { path: '/etc/hosts', offset: 0 }), /No card lists this file/)
 })
 
+test('a card file deleted by hand leaves the open list and the history', async () => {
+  await start()
+  write(card('1'))
+  write(card('2', { state: 'answered', answer: { choices: [0, 0], note: '', sentAt: 5 } }))
+  write(card('3'))
+  assert.equal((await inbox()).open.length, 2)
+  rmSync(file('1'))
+  rmSync(file('2'))
+  const now = await inbox()
+  assert.deepEqual(now.open.map((c) => c.id), ['3'])
+  assert.deepEqual(now.history, [])
+})
+
 test('a half-written card file is skipped, then read once complete', async () => {
   await start()
   writeFileSync(file('1'), '{"id": "1", "sta')

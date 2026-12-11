@@ -30,6 +30,15 @@ Tailscale address, port 47821, and every path starts with a secret kept in
 link can read cards and answer them. To get a new secret, delete `web.json` and restart the
 plugin (`orca plugin restart local.question-inbox`). With Tailscale off, the page is off.
 
+### The same panel on the second computer
+
+Install the plugin in Orca on the second computer too and paste the link into its setting
+"Remote link" (Settings, Plugins, Question Inbox). Its worker then runs in remote mode
+(`src/remote.ts`): it fetches the cards from the first computer's web page every five seconds,
+notifies you of new ones and passes Send and Dismiss back. The panel is the same; Details opens
+the card on the web page, and there are no "Go to terminal" buttons. With the setting empty the
+plugin runs in local mode (`src/local.ts`).
+
 ## Install
 
 1. `orca plugin dev load ~/Amanotes/orca-question-inbox` and approve what it prints.

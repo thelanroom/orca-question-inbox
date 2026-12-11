@@ -1,7 +1,7 @@
 // The sidebar list: open cards with their answers, dialog questions, stopped agents, history.
 import {
   atom, Badge, Button, Callout, Card, Code, Collapsible, EmptyState, plugin, RadioGroup, read, RelativeTime,
-  Row, set, Stack, Tab, Tabs, Text, Textarea, update, type PanelContext
+  Row, set, shell, Stack, Tab, Tabs, Text, Textarea, update, type PanelContext
 } from 'orca'
 import type { CardRow, Inbox } from './protocol'
 
@@ -10,6 +10,8 @@ type Draft = { choices: (number | null)[]; note: string }
 const inbox = atom<Inbox | null>(null)
 const drafts = atom<Record<string, Draft>>({})
 const errors = atom<Record<string, string>>({})
+/** Why the inbox could not be loaded, such as an unreachable remote computer. */
+const failure = atom('')
 
 const LETTERS = 'abcd'
 const draftOf = (card: CardRow): Draft => read(drafts)[card.id] ?? { choices: card.questions.map(() => null), note: '' }
@@ -27,11 +29,24 @@ async function send(card: CardRow): Promise<void> {
 }
 
 const focus = (terminalId: string) => void plugin.request('terminal.focus', { terminalId })
-const details = (id: string) => void plugin.request('card.open', { id })
+/** Here the card opens in a tab; from another computer, on the web page, where its media can play. */
+const details = (id: string) => {
+  const now = read(inbox)
+  if (now?.remote && now.remoteUrl) void shell.openExternal(`${now.remoteUrl}#card-${id}`)
+  else void plugin.request('card.open', { id })
+}
+const load = () =>
+  plugin.request('inbox.get').then(
+    (now) => {
+      set(inbox, now)
+      set(failure, '')
+    },
+    (e) => set(failure, e instanceof Error ? e.message : String(e))
+  )
 
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(plugin.on('inbox.changed', (now) => set(inbox, now)))
-  void plugin.request('inbox.get').then((now) => set(inbox, now))
+  void load()
 }
 
 function Who({ row, at }: { row: { where: string; agent: string }; at: number }) {
@@ -75,7 +90,7 @@ function OpenCard({ card }: { card: CardRow }) {
         <Row gap="xs" wrap>
           {sent ? null : <Button onPress={() => send(card)}>Send</Button>}
           <Button variant="outline" icon="file-text" onPress={() => details(card.id)}>Details</Button>
-          <Button variant="ghost" icon="terminal" onPress={() => focus(card.terminalId)}>Go to terminal</Button>
+          {read(inbox)?.remote ? null : <Button variant="ghost" icon="terminal" onPress={() => focus(card.terminalId)}>Go to terminal</Button>}
           {card.resumed && !sent ? <Button variant="ghost" icon="close" onPress={() => void plugin.request('card.dismiss', { id: card.id })}>Dismiss</Button> : null}
         </Row>
       </Stack>
@@ -112,6 +127,17 @@ function History({ cards }: { cards: CardRow[] }) {
 
 export default function Panel() {
   const now = read(inbox)
+  const failed = read(failure)
+  if (failed) {
+    return (
+      <Stack gap="sm">
+        <Callout tone="danger">{failed}</Callout>
+        <Row>
+          <Button variant="outline" icon="refresh" onPress={load}>Try again</Button>
+        </Row>
+      </Stack>
+    )
+  }
   if (!now) return <Text muted>Loading</Text>
   const nothing = !now.open.length && !now.dialogs.length
   return (
@@ -131,9 +157,11 @@ export default function Panel() {
                   </Stack>
                 ))}
                 <Text muted size="xs">Asked in the terminal's own dialog: answer it there.</Text>
-                <Row>
-                  <Button variant="outline" icon="terminal" onPress={() => focus(row.terminalId)}>Go to terminal</Button>
-                </Row>
+                {now.remote ? null : (
+                  <Row>
+                    <Button variant="outline" icon="terminal" onPress={() => focus(row.terminalId)}>Go to terminal</Button>
+                  </Row>
+                )}
               </Stack>
             </Card>
           ))}
@@ -145,7 +173,7 @@ export default function Panel() {
                     <Text muted size="sm" truncate>
                       {row.needsYou ? 'Needs you' : 'Stopped'} · {row.where} · {row.agent} · <RelativeTime at={row.since} />
                     </Text>
-                    <Button variant="ghost" size="sm" icon="terminal" onPress={() => focus(row.terminalId)}>Go</Button>
+                    {now.remote ? null : <Button variant="ghost" size="sm" icon="terminal" onPress={() => focus(row.terminalId)}>Go</Button>}
                   </Row>
                 ))}
               </Stack>
@@ -157,7 +185,9 @@ export default function Panel() {
         <History cards={now.history} />
       </Tab>
       <Tab value="remote" label="Remote">
-        {now.remoteUrl ? (
+        {now.remote ? (
+          <Text size="sm">These cards come from another computer, through the remote link in this plugin's settings. Details open on its web page.</Text>
+        ) : now.remoteUrl ? (
           <Stack gap="sm">
             <Text size="sm">Open this link in a browser on another computer on your Tailscale network. Anyone with the link can read cards and answer them: do not share it.</Text>
             <Code block>{now.remoteUrl}</Code>

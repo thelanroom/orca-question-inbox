@@ -46,6 +46,8 @@ export type Inbox = {
   waiting: WaitingRow[]
   /** The link that opens the inbox in a browser on another computer; absent when the page is off. */
   remoteUrl?: string
+  /** These cards live on another computer (remote.ts): no terminals or files to open here. */
+  remote?: boolean
 }
 
 declare module 'orca' {

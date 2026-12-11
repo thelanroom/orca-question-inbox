@@ -39,7 +39,9 @@ export const PAGE = `<!doctype html>
 <script>
 const LETTERS = 'abcd'
 const drafts = {}      // card id -> { choices, note }: what you picked but have not sent
-const openDetails = new Set()
+// A link ending in #card-<id> (the Details button of a remote panel) opens that card's details.
+const linked = location.hash.startsWith('#card-') ? location.hash.slice(6) : null
+const openDetails = new Set(linked ? [linked] : [])
 let shown = ''
 
 function el(tag, props, ...children) {
@@ -84,7 +86,7 @@ function openCard(card) {
   const draft = drafts[card.id] || (drafts[card.id] = { choices: card.questions.map(() => null), note: '' })
   const sent = card.state === 'sent'
   const error = el('div', { className: 'error' })
-  const box = el('div', { className: 'card' }, who(card, card.createdAt), el('div', { className: 'summary' }, card.summary))
+  const box = el('div', { className: 'card', id: 'card-' + card.id }, who(card, card.createdAt), el('div', { className: 'summary' }, card.summary))
   card.questions.forEach((q, i) => {
     box.append(el('h3', null, (card.questions.length > 1 ? 'Q' + (i + 1) + '. ' : '') + q.question))
     q.options.forEach((o, j) => {
@@ -120,7 +122,7 @@ function openCard(card) {
 }
 
 function historyCard(card) {
-  const box = el('div', { className: 'card' }, who(card, card.closedAt || (card.answer && card.answer.sentAt) || card.createdAt), el('div', null, card.summary))
+  const box = el('div', { className: 'card', id: 'card-' + card.id }, who(card, card.closedAt || (card.answer && card.answer.sentAt) || card.createdAt), el('div', null, card.summary))
   if (card.state === 'closed') box.append(el('div', { className: 'muted' }, card.closedReason))
   if (card.answer) {
     card.questions.forEach((q, i) => {
@@ -162,7 +164,7 @@ async function refresh(force) {
     document.getElementById('status').textContent = 'Cannot reach the Mac: ' + e.message
   }
 }
-refresh(true)
+refresh(true).then(() => { const target = linked && document.getElementById('card-' + linked); if (target) target.scrollIntoView() })
 setInterval(() => refresh(false), 4000)
 </script>
 </body>

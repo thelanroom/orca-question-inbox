@@ -44,7 +44,7 @@ function fakeCli(ok: boolean): void {
 
 async function start(options: { terminals?: string[]; agents?: unknown[] } = {}): Promise<void> {
   const host = mockHost({
-    capabilities: ['workspace:read', 'workspace:write', 'agent:read', 'notifications:show'],
+    capabilities: ['workspace:read', 'workspace:write', 'agent:read', 'notifications:show', 'settings:own'],
     results: {
       'workspace.list': { workspaces: [{ ...WORKSPACE, status: { state: 'active', unread: false, terminalCount: 1, lastActivityAt: null } }], truncated: false },
       'agents.list': { agents: options.agents ?? [] },
@@ -314,4 +314,37 @@ test('a flagged card can be dismissed from the web page', async () => {
   const url = await web()
   assert.equal((await fetch(`${url}api/dismiss`, { method: 'POST', body: JSON.stringify({ id: '1' }) })).status, 200)
   assert.equal(stored('1').state, 'closed')
+})
+
+// Remote mode: a second worker, as on the PC, that shows the first one's cards through its web page.
+async function second(remoteLink: string) {
+  const host = mockHost({ capabilities: ['notifications:show', 'settings:own'], settings: { remoteLink } })
+  return mountWorker(main, { host, events: ['agent.status.changed'], hooks: ['agent.tool.before', 'agent.tool.after'] })
+}
+
+test('a second computer lists the first one\'s cards and its answer is typed into the terminal there', async () => {
+  await start()
+  write(card('1'))
+  const far = await second(await web())
+  const listed = (await far.request('inbox.get')) as Inbox
+  assert.equal(listed.remote, true)
+  assert.deepEqual(listed.open.map((c) => [c.id, c.where]), [['1', 'game / fix-login']])
+  assert.deepEqual(far.host.callsOf('notifications.show'), [], 'a card already open when connecting is not news')
+  write(card('2'))
+  await far.request('inbox.get')
+  assert.deepEqual(far.host.callsOf('notifications.show'), [{ title: 'Question from game / fix-login', body: 'Summary 2' }])
+  await assert.rejects(far.request('card.send', { id: '1', choices: [null, null], note: '' }), /Pick an answer/)
+  assert.deepEqual(await far.request('card.send', { id: '1', choices: [0, 1], note: 'from the PC panel' }), { state: 'answered' })
+  assert.deepEqual(sent(), [`terminal send --terminal ${TERM} --text Answer to card 1: Q1 = a (Merge now). Q2 = b (No). Note: from the PC panel --enter --json`])
+  assert.deepEqual(((await far.request('inbox.get')) as Inbox).open.map((c) => c.id), ['2'])
+  await assert.rejects(far.request('card.open', { id: '2' }), /Not available from this computer/)
+})
+
+test('a second computer says why when the link is wrong or the first computer is away', async () => {
+  await start()
+  const url = await web()
+  const wrong = await second(url.replace(/\/[\w-]{32}\/$/, '/not-the-secret/'))
+  await assert.rejects(wrong.request('inbox.get'), /refused the remote link/)
+  const away = await second('http://127.0.0.1:9/secret')
+  await assert.rejects(away.request('inbox.get'), /Cannot reach the other computer/)
 })

@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "question-inbox",
   "name": "Question Inbox",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Collects the questions working agents have for you, in one list.",
   "engines": {
     "orca": ">=1.4.248"
@@ -51,6 +51,16 @@
       {
         "event": "agent.tool.after"
       }
+    ],
+    "settings": [
+      {
+        "key": "remoteLink",
+        "title": "Remote link",
+        "type": "string",
+        "default": "",
+        "description": "Leave empty on the computer where your agents run. On a second computer, paste the link from that computer's Question Inbox panel (Remote tab) to see and answer its cards here.",
+        "placeholder": "http://100.x.y.z:47821/<secret>/"
+      }
     ]
   },
   "capabilities": [
@@ -65,6 +75,9 @@
     },
     {
       "kind": "notifications:show"
+    },
+    {
+      "kind": "settings:own"
     }
   ]
 }

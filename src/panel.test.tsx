@@ -6,7 +6,7 @@ import type { CardRow, Inbox } from './protocol'
 function row(n: number, questions = 2, options = 4): CardRow {
   return {
     id: String(n), state: 'open', createdAt: n, terminalId: `term_${n}`, workspaceId: 'w', cwd: '/repo', where: 'game / fix', agent: `Agent ${n}`,
-    project: 'game', unread: false, overdue: false,
+    project: 'game', device: 'Mac', unread: false, overdue: false,
     summary: `Summary of card ${n}`, detail: 'Detail', media: [],
     questions: Array.from({ length: questions }, (_, q) => ({
       question: `Question ${q + 1} of card ${n}?`, recommended: 1, why: 'Because.',
@@ -15,7 +15,8 @@ function row(n: number, questions = 2, options = 4): CardRow {
   }
 }
 const inboxOf = (count: number, questions?: number): Inbox => ({
-  open: Array.from({ length: count }, (_, i) => row(i + 1, questions)), history: [], dialogs: [], waiting: []
+  open: Array.from({ length: count }, (_, i) => row(i + 1, questions)), history: [], dialogs: [], waiting: [],
+  devices: ['Mac'], unreachable: []
 })
 const show = (inbox: Inbox) => mount(panel, { host: mockHost({ requests: { 'inbox.get': inbox } }) })
 
@@ -135,6 +136,49 @@ test('the project filter and the search also narrow the history', async () => {
   await drawn.select(drawn.find({ type: 'Select', label: 'Project' })!, 'engine')
   assert.ok(drawn.find({ text: 'Old engine card' }))
   assert.equal(drawn.find({ text: 'Summary of card 10' }), null)
+})
+
+test('with one device there is no device tag and no device picker', async () => {
+  const drawn = await show(inboxOf(2))
+  assert.equal(drawn.find({ type: 'Select', label: 'Device' }), null)
+  assert.deepEqual(drawn.findAll({ type: 'Badge' }).map((b) => b.text), ['game', 'game'])
+})
+
+function twoDevices(): Inbox {
+  const inbox = inboxOf(4)
+  inbox.devices = ['Mac', 'PC']
+  inbox.open[2] = { ...inbox.open[2], id: '0~3', localId: '3', device: 'PC', peer: 'http://pc/secret/', summary: 'From the PC' }
+  inbox.open[3] = { ...inbox.open[3], id: '0~4', localId: '4', device: 'PC', peer: 'http://pc/secret/', project: 'engine' }
+  inbox.waiting = [{ terminalId: 't', where: 'game / fix', project: 'game', device: 'PC', peer: 'http://pc/secret/', agent: 'Idle', since: 1, needsYou: false }]
+  return inbox
+}
+
+test('with two devices each row is tagged with its device and the device filter shows one of them', async () => {
+  const drawn = await show(twoDevices())
+  assert.deepEqual(drawn.findAll({ type: 'Badge' }).map((b) => b.text), ['Mac', 'game', 'Mac', 'game', 'PC', 'game', 'PC', 'engine'])
+  const device = drawn.find({ type: 'Select', label: 'Device' })!
+  assert.deepEqual((device.props.options as { label: string }[]).map((o) => o.label), ['All devices', 'Mac (2)', 'PC (2)'])
+  await drawn.select(device, 'PC')
+  assert.deepEqual(titles(drawn), ['From the PC', 'Summary of card 4', 'Stopped, no question filed (1)'])
+  assert.ok(drawn.find({ text: 'Showing 2 of 4 open cards' }))
+  await drawn.select(drawn.find({ type: 'Select', label: 'Device' })!, 'Mac')
+  assert.deepEqual(titles(drawn), ['Summary of card 1', 'Summary of card 2'], 'the stopped agent is on the PC')
+})
+
+test('a card of another device has no Go to terminal, and its Details open on that device\'s page', async () => {
+  const host = mockHost({ requests: { 'inbox.get': twoDevices(), 'card.seen': { ok: true } } })
+  const drawn = await mount(panel, { host })
+  await drawn.toggle(drawn.findAll({ type: 'Collapsible' })[2])
+  assert.equal(drawn.find({ type: 'Button', text: 'Go to terminal' }), null)
+  await drawn.press({ type: 'Button', text: 'Details' })
+  assert.deepEqual(host.callsOf('shell.openExternal'), [{ url: 'http://pc/secret/#card-3' }])
+})
+
+test('a device that cannot be reached is named above the list', async () => {
+  const inbox = inboxOf(1)
+  inbox.unreachable = ['Cannot reach the other device: timeout']
+  const drawn = await show(inbox)
+  assert.ok(drawn.find({ type: 'Callout', text: /Cannot reach the other device/ }))
 })
 
 // Closed rows are cheap: Orca's limit of 5000 drawn nodes is reached near 900 open cards.

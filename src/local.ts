@@ -1,33 +1,45 @@
 /// <reference types="node" />
-// The worker on the computer where the agents run. It owns the cards folder, knows which agents are stopped,
-// delivers answers into terminals and reads media for the detail tab.
+// This device's own cards: it owns the cards folder, knows which of its agents are stopped, delivers
+// answers into their terminals and reads media for the detail tab. hub.ts adds the other devices.
 import { execFile } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
-import { existsSync, watch } from 'node:fs'
+import { watch } from 'node:fs'
 import { mkdir, open, readFile, readdir, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { Backend } from './backend'
 import { OVERDUE_MS, type Card, type CardRow, type DialogRow, type Inbox, type WaitingRow } from './protocol'
-import { startWeb, tailscaleAddress } from './web'
 
 // Answers are JSON capped at 1 MiB; 512 KiB of bytes is ~683 KiB of base64.
 const CHUNK = 512 * 1024
 const HISTORY = 50
 const GONE_MS = 60_000
-const WEB_PORT = 47821
-const APP_CLI = '/Applications/Orca.app/Contents/Resources/bin/orca'
 
 type AgentState = 'working' | 'blocked' | 'waiting' | 'done'
 type Agent = { state: AgentState; title: string; workspaceId: string | null; since: number }
 type Dialog = { callId?: string; since: number; questions: DialogRow['questions'] }
 
-export function startLocal(orca: OrcaWorkerApi): Backend {
+export type LocalOptions = {
+  /** The cards folder. */
+  dir: string
+  /** The `orca` CLI that types into any terminal, or null to go through the host (see deliver). */
+  cli: string | null
+  /** This computer's name on every row. */
+  device: string
+  /** Something a list shows has changed. */
+  changed(): void
+}
+export type Local = Backend & {
+  ready: Promise<void>
+  /** This device's rows only. */
+  inbox(): Inbox
+  /** Re-reads the cards folder and closes cards whose terminal is gone. */
+  refresh(): Promise<void>
+  mediaPath(cardId: string, index: number): string | null
+}
+
+export function startLocal(orca: OrcaWorkerApi, options: LocalOptions): Local {
   let stop = (): void => {}
-  // Read here, not at import, so a test can point them at a temporary folder and a stand-in CLI.
-  const DIR = process.env.QUESTION_INBOX_DIR ?? join(homedir(), '.orca-question-inbox', 'cards')
-  const ORCA = process.env.QUESTION_INBOX_ORCA ?? (existsSync(APP_CLI) ? APP_CLI : 'orca')
+  const DIR = options.dir
   const cards = new Map<string, Card>()
   const agents = new Map<string, Agent>()
   const dialogs = new Map<string, Dialog>()
@@ -35,7 +47,6 @@ export function startLocal(orca: OrcaWorkerApi): Backend {
   const workspaces = new Map<string, { project: string; name: string }>()
   const byPath = new Map<string, string>()
   const titles = new Map<string, string>()
-  let remoteUrl: string | undefined
   /** When a card's terminal was first seen missing. */
   const missing = new Map<string, number>()
   const listId = (card: Card) => byPath.get(card.workspaceId.split('::')[1] ?? '') ?? null
@@ -67,7 +78,7 @@ export function startLocal(orca: OrcaWorkerApi): Backend {
   function inbox(): Inbox {
     const now = Date.now()
     const rows: CardRow[] = [...cards.values()].map((c) => ({
-      ...c, where: where(listId(c)), agent: agentName(c.terminalId),
+      ...c, where: where(listId(c)), agent: agentName(c.terminalId), device: options.device,
       // A workspace removed since keeps the project the card was filed under.
       project: listId(c) ? projectOf(listId(c)) : c.project ?? UNKNOWN,
       unread: c.state === 'open' && !c.seenAt,
@@ -76,11 +87,11 @@ export function startLocal(orca: OrcaWorkerApi): Backend {
     const live = rows.filter((c) => c.state === 'open' || c.state === 'sent')
     const asked = new Set(live.map((c) => c.terminalId))
     const dialogRows: DialogRow[] = [...dialogs].map(([terminalId, d]) => ({
-      terminalId, where: where(agents.get(terminalId)?.workspaceId ?? null), project: projectOf(agents.get(terminalId)?.workspaceId ?? null), agent: agentName(terminalId), since: d.since, questions: d.questions
+      terminalId, where: where(agents.get(terminalId)?.workspaceId ?? null), project: projectOf(agents.get(terminalId)?.workspaceId ?? null), device: options.device, agent: agentName(terminalId), since: d.since, questions: d.questions
     }))
     const waiting: WaitingRow[] = [...agents]
       .filter(([id, a]) => a.state !== 'working' && !asked.has(id) && !dialogs.has(id))
-      .map(([terminalId, a]) => ({ terminalId, where: where(a.workspaceId), project: projectOf(a.workspaceId), agent: a.title, since: a.since, needsYou: a.state !== 'done' }))
+      .map(([terminalId, a]) => ({ terminalId, where: where(a.workspaceId), project: projectOf(a.workspaceId), device: options.device, agent: a.title, since: a.since, needsYou: a.state !== 'done' }))
       .sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || a.since - b.since)
     return {
       open: live.sort((a, b) => a.createdAt - b.createdAt),
@@ -88,19 +99,12 @@ export function startLocal(orca: OrcaWorkerApi): Backend {
         .sort((a, b) => (b.closedAt ?? b.answer?.sentAt ?? 0) - (a.closedAt ?? a.answer?.sentAt ?? 0)).slice(0, HISTORY),
       dialogs: dialogRows,
       waiting,
-      remoteUrl
+      devices: [options.device],
+      unreachable: []
     }
   }
 
-  function publish(): void {
-    const now = inbox()
-    orca.panels.post('inbox.changed', now)
-    const count = now.open.filter((c) => c.state === 'open').length + now.dialogs.length
-    void orca.host.call('statusBar.update', {
-      id: 'inbox', text: `Questions: ${count}`, tone: count ? 'warning' : 'neutral',
-      tooltip: count ? `${count} question(s) waiting for you` : 'No questions waiting'
-    }).catch(() => {})
-  }
+  const publish = options.changed
 
   async function scan(): Promise<void> {
     await mkdir(DIR, { recursive: true })
@@ -140,21 +144,56 @@ export function startLocal(orca: OrcaWorkerApi): Backend {
     await save(card)
   }
 
-  async function deliver(card: Card): Promise<void> {
-    // Newlines would submit the line early; the agent gets one line.
-    const text = answerLine(card).replace(/\s*\n\s*/g, ' ')
-    // The host's terminal.sendText only reaches the focused worktree; the CLI reaches any terminal.
-    const accepted = await new Promise<boolean>((resolve) =>
-      execFile(ORCA, ['terminal', 'send', '--terminal', card.terminalId, '--text', text, '--enter', '--json'], (error, stdout) => {
-        if (error) orca.log(`send to ${card.terminalId} failed: ${error.message} ${stdout}`)
+  /** The CLI types into any terminal without moving your view. */
+  const viaCli = (cli: string, terminalId: string, text: string) =>
+    new Promise<boolean>((resolve) =>
+      execFile(cli, ['terminal', 'send', '--terminal', terminalId, '--text', text, '--enter', '--json'], (error, stdout) => {
+        if (error) orca.log(`send to ${terminalId} failed: ${error.message} ${stdout}`)
         resolve(!error)
       })
     )
+  /** Where the CLI cannot be run safely (Windows): the host only types into the worktree in view, so show it first. */
+  const viaHost = async (card: Card, text: string) => {
+    const send = () => orca.host.call('terminal.sendText', { terminalId: card.terminalId, text, enter: true })
+    try {
+      return (await send()).accepted
+    } catch (e) {
+      orca.log(`send to ${card.terminalId}: ${e}; showing its workspace and trying again`)
+    }
+    try {
+      const workspaceId = listId(card)
+      if (workspaceId) await orca.host.call('workspace.open', { workspaceId })
+      // The switch takes a moment to become the worktree in view.
+      for (let attempt = 0; ; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 300))
+        try {
+          return (await send()).accepted
+        } catch (e) {
+          if (attempt === 6) throw e
+        }
+      }
+    } catch (e) {
+      orca.log(`send to ${card.terminalId} failed: ${e}`)
+      return false
+    }
+  }
+
+  async function deliver(card: Card): Promise<void> {
+    // Newlines would submit the line early; the agent gets one line.
+    const text = answerLine(card).replace(/\s*\n\s*/g, ' ')
+    const accepted = await (options.cli ? viaCli(options.cli, card.terminalId, text) : viaHost(card, text))
     if (accepted) {
       card.state = 'answered'
       card.answer!.deliveredAt = Date.now()
       await save(card)
-    } else await close(card, 'The answer could not be delivered: the terminal is gone.')
+    } else if (options.cli) await close(card, 'The answer could not be delivered: the terminal is gone.')
+    else {
+      // The host refuses for more reasons than a closed terminal: keep the question, lose only the answer.
+      card.state = 'open'
+      delete card.answer
+      await save(card)
+      void orca.host.call('notifications.show', { title: `Answer to card ${card.id} was not delivered`, body: 'The card is open again: answer it once more.' }).catch(() => {})
+    }
   }
 
   /** Closes cards whose terminal no longer exists. */
@@ -219,10 +258,13 @@ export function startLocal(orca: OrcaWorkerApi): Backend {
     publish()
   }
 
-  async function getInbox(): Promise<Inbox> {
+  async function refresh(): Promise<void> {
     await ready
     await scan()
     await sweep()
+  }
+  async function getInbox(): Promise<Inbox> {
+    await refresh()
     return inbox()
   }
 
@@ -265,27 +307,6 @@ export function startLocal(orca: OrcaWorkerApi): Backend {
       publish()
     }
     return { ok: true }
-  }
-
-  /** The page for a browser on another computer: on the Tailscale address only, behind a secret link. */
-  async function serveWeb(): Promise<() => void> {
-    const configFile = join(DIR, '..', 'web.json')
-    let config = JSON.parse(await readFile(configFile, 'utf8').catch(() => 'null')) as { token: string; port: number } | null
-    if (!config?.token) {
-      config = { token: randomBytes(24).toString('base64url'), port: WEB_PORT }
-      await writeFile(configFile, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 })
-    }
-    const host = process.env.QUESTION_INBOX_WEB_HOST ?? tailscaleAddress()
-    if (!host) {
-      orca.log('web page off: Tailscale is not running on this computer')
-      return () => {}
-    }
-    const web = await startWeb({
-      host, port: Number(process.env.QUESTION_INBOX_WEB_PORT ?? config.port), token: config.token,
-      api: { inbox: getInbox, send, dismiss, seen, media: (cardId, index) => cards.get(cardId)?.media[index] ?? null }
-    })
-    remoteUrl = `http://${host}:${web.port}/${config.token}/`
-    return web.close
   }
 
   const open_: Backend['handlers']['card.open'] = async ({ id }) => {
@@ -336,15 +357,10 @@ export function startLocal(orca: OrcaWorkerApi): Backend {
       clearTimeout(timer)
       timer = setTimeout(() => void scan(), 200)
     })
-    const closeWeb = await serveWeb().catch((e) => {
-      orca.log(`web page off: ${e}`)
-      return () => {}
-    })
     stop = () => {
       clearTimeout(timer)
       clearInterval(minute)
       watcher.close()
-      closeWeb()
     }
     if (stopped) stop()
   })()
@@ -352,6 +368,8 @@ export function startLocal(orca: OrcaWorkerApi): Backend {
   return {
     handlers: { 'inbox.get': getInbox, 'card.send': send, 'card.dismiss': ({ id }) => dismiss(id), 'card.seen': ({ id }) => seen(id), 'card.open': open_, 'terminal.focus': focus, 'media.read': mediaRead },
     onStatus, toolBefore, toolAfter,
-    stop: () => stop()
+    stop: () => stop(),
+    ready, inbox, refresh,
+    mediaPath: (cardId, index) => cards.get(cardId)?.media[index] ?? null
   }
 }

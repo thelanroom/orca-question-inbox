@@ -9,7 +9,8 @@ import type { Inbox } from './protocol'
 import { PAGE } from './web-page'
 
 export type WebApi = {
-  inbox(): Promise<Inbox>
+  /** `own`: this device's cards only, which is what another device asks for. */
+  inbox(own: boolean): Promise<Inbox>
   send(input: { id: string; choices: (number | null)[]; note: string }): Promise<unknown>
   dismiss(id: string): Promise<unknown>
   seen(id: string): Promise<unknown>
@@ -79,7 +80,7 @@ export function startWeb(options: { host: string; port: number; token: string; a
       if (route === 'GET ') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
         res.end(PAGE)
-      } else if (route === 'GET api/inbox') json(res, 200, await options.api.inbox())
+      } else if (route === 'GET api/inbox') json(res, 200, await options.api.inbox(url.searchParams.has('own')))
       else if (route === 'POST api/send') json(res, 200, await options.api.send(await body(req)))
       else if (route === 'POST api/dismiss') json(res, 200, await options.api.dismiss((await body(req)).id))
       else if (route === 'POST api/seen') json(res, 200, await options.api.seen((await body(req)).id))

@@ -18,6 +18,7 @@ const expanded = atom<string | null>(null)
 /** Filters: ALL means no filter (a Select refuses an empty value). They narrow what is drawn, never what the tab title counts. */
 const ALL = 'all'
 const byProject = atom(ALL)
+const byDevice = atom(ALL)
 const byStatus = atom<typeof ALL | 'new' | 'overdue' | 'flagged' | 'sent'>(ALL)
 const search = atom('')
 
@@ -27,13 +28,16 @@ const STATUS = {
   flagged: { label: 'Maybe answered', test: (c: CardRow) => c.state === 'open' && !!c.resumed },
   sent: { label: 'Sent, not delivered', test: (c: CardRow) => c.state === 'sent' }
 }
-const inProject = (row: { project: string }) => read(byProject) === ALL || row.project === read(byProject)
+/** The project and device filters, which every kind of row follows. */
+const inProject = (row: { project: string; device: string }) =>
+  (read(byProject) === ALL || row.project === read(byProject)) && (read(byDevice) === ALL || row.device === read(byDevice))
 const found = (...texts: string[]) => texts.join('\n').toLowerCase().includes(read(search).trim().toLowerCase())
 const shows = (card: CardRow) =>
   inProject(card) && (read(byStatus) === ALL || STATUS[read(byStatus) as keyof typeof STATUS].test(card)) &&
   found(card.summary, card.agent, card.where, ...card.questions.map((q) => q.question))
 const clear = () => {
   set(byProject, ALL)
+  set(byDevice, ALL)
   set(byStatus, ALL)
   set(search, '')
 }
@@ -47,6 +51,9 @@ const accept = (now: Inbox) => {
   // A lone card opens itself, so it is seen as soon as it is drawn.
   if (now.open.length === 1 && now.open[0].unread && read(expanded) === null) void plugin.request('card.seen', { id: now.open[0].id })
 }
+
+/** With one device a device tag on every row would only be noise. */
+const several = () => (read(inbox)?.devices.length ?? 1) > 1
 
 const LETTERS = 'abcd'
 const draftOf = (card: CardRow): Draft => read(drafts)[card.id] ?? { choices: card.questions.map(() => null), note: '' }
@@ -64,11 +71,10 @@ async function send(card: CardRow): Promise<void> {
 }
 
 const focus = (terminalId: string) => void plugin.request('terminal.focus', { terminalId })
-/** Here the card opens in a tab; from another computer, on the web page, where its media can play. */
-const details = (id: string) => {
-  const now = read(inbox)
-  if (now?.remote && now.remoteUrl) void shell.openExternal(`${now.remoteUrl}#card-${id}`)
-  else void plugin.request('card.open', { id })
+/** A card of this device opens in a tab; one of another device on that device's page, where its media can play. */
+const details = (card: CardRow) => {
+  if (card.peer) void shell.openExternal(`${card.peer}#card-${card.localId}`)
+  else void plugin.request('card.open', { id: card.id })
 }
 const load = () =>
   plugin.request('inbox.get').then(
@@ -98,6 +104,7 @@ function OpenCard({ card, open }: { card: CardRow; open: boolean }) {
   return (
     <Stack gap="xs">
       <Row gap="xs" wrap>
+        {several() ? <Badge tone="success">{card.device}</Badge> : null}
         <Badge>{card.project}</Badge>
         {card.unread ? <Badge tone="accent">New</Badge> : null}
         {card.overdue ? <Badge tone="danger">Waiting long</Badge> : null}
@@ -146,8 +153,8 @@ function OpenCardBody({ card }: { card: CardRow }) {
         {error ? <Callout tone="danger">{error}</Callout> : null}
         <Row gap="xs" wrap>
           {sent ? null : <Button onPress={() => send(card)}>Send</Button>}
-          <Button variant="outline" icon="file-text" onPress={() => details(card.id)}>Details</Button>
-          {read(inbox)?.remote ? null : <Button variant="ghost" icon="terminal" onPress={() => focus(card.terminalId)}>Go to terminal</Button>}
+          <Button variant="outline" icon="file-text" onPress={() => details(card)}>Details</Button>
+          {card.peer ? null : <Button variant="ghost" icon="terminal" onPress={() => focus(card.terminalId)}>Go to terminal</Button>}
           {card.resumed && !sent ? <Button variant="ghost" icon="close" onPress={() => void plugin.request('card.dismiss', { id: card.id })}>Dismiss</Button> : null}
         </Row>
       </Stack>
@@ -163,6 +170,7 @@ function History({ cards }: { cards: CardRow[] }) {
         <Card>
           <Stack gap="xs">
             <Row gap="xs" wrap>
+              {several() ? <Badge tone="success">{card.device}</Badge> : null}
               <Badge>{card.project}</Badge>
             </Row>
             <Who row={card} at={card.closedAt ?? card.answer?.sentAt ?? card.createdAt} />
@@ -176,7 +184,7 @@ function History({ cards }: { cards: CardRow[] }) {
               : null}
             {card.answer?.note ? <Text size="sm">Note: {card.answer.note}</Text> : null}
             <Row>
-              <Button variant="ghost" size="sm" icon="file-text" onPress={() => details(card.id)}>Details</Button>
+              <Button variant="ghost" size="sm" icon="file-text" onPress={() => details(card)}>Details</Button>
             </Row>
           </Stack>
         </Card>
@@ -203,7 +211,7 @@ export default function Panel() {
   const picked = read(expanded)
   // Several cards start closed so the whole list fits on a screen; a lone card opens itself.
   const openId = now.open.some((c) => c.id === picked) ? picked : picked === null && now.open.length === 1 ? now.open[0].id : ''
-  const filtering = read(byProject) !== ALL || read(byStatus) !== ALL || !!read(search).trim()
+  const filtering = read(byProject) !== ALL || read(byDevice) !== ALL || read(byStatus) !== ALL || !!read(search).trim()
   const cards = now.open.filter(shows)
   // A status or a search is about cards; dialog questions and stopped agents only follow the project.
   const cardsOnly = read(byStatus) !== ALL || !!read(search).trim()
@@ -215,6 +223,10 @@ export default function Panel() {
   const filters = (
     <Stack gap="xs">
       <Row gap="xs" wrap>
+        {now.devices.length > 1 ? (
+          <Select label="Device" labelHidden value={read(byDevice)} onChange={(v) => set(byDevice, v)}
+            options={[{ value: ALL, label: 'All devices' }, ...now.devices.map((d) => ({ value: d, label: `${d} (${now.open.filter((c) => c.device === d).length})` }))]} />
+        ) : null}
         <Select label="Project" labelHidden value={read(byProject)} onChange={(v) => set(byProject, v)}
           options={[{ value: ALL, label: 'All projects' }, ...projects.map((p) => ({ value: p, label: `${p} (${now.open.filter((c) => c.project === p).length})` }))]} />
         <Select label="Status" labelHidden value={read(byStatus)} onChange={(v) => set(byStatus, v as keyof typeof STATUS | typeof ALL)}
@@ -233,6 +245,7 @@ export default function Panel() {
     <Tabs label="Questions" defaultValue="open">
       <Tab value="open" label={`Open (${now.open.length + now.dialogs.length})`}>
         <Stack gap="md">
+          {now.unreachable.map((why) => <Callout tone="warning">{why}</Callout>)}
           {nothing ? <EmptyState title="No questions waiting" icon="check" /> : filters}
           {!nothing && filtering && !cards.length && !dialogs.length ? <EmptyState title="No cards match these filters" icon="filter" /> : null}
           {cards.map((card) => <OpenCard card={card} open={card.id === openId} />)}
@@ -247,7 +260,7 @@ export default function Panel() {
                   </Stack>
                 ))}
                 <Text muted size="xs">Asked in the terminal's own dialog: answer it there.</Text>
-                {now.remote ? null : (
+                {row.peer ? null : (
                   <Row>
                     <Button variant="outline" icon="terminal" onPress={() => focus(row.terminalId)}>Go to terminal</Button>
                   </Row>
@@ -263,7 +276,7 @@ export default function Panel() {
                     <Text muted size="sm" truncate>
                       {row.needsYou ? 'Needs you' : 'Stopped'} · {row.where} · {row.agent} · <RelativeTime at={row.since} />
                     </Text>
-                    {now.remote ? null : <Button variant="ghost" size="sm" icon="terminal" onPress={() => focus(row.terminalId)}>Go</Button>}
+                    {row.peer ? null : <Button variant="ghost" size="sm" icon="terminal" onPress={() => focus(row.terminalId)}>Go</Button>}
                   </Row>
                 ))}
               </Stack>
@@ -278,16 +291,18 @@ export default function Panel() {
         </Stack>
       </Tab>
       <Tab value="remote" label="Remote">
-        {now.remote ? (
-          <Text size="sm">These cards come from another computer, through the remote link in this plugin's settings. Details open on its web page.</Text>
-        ) : now.remoteUrl ? (
-          <Stack gap="sm">
-            <Text size="sm">Open this link in a browser on another computer on your Tailscale network. Anyone with the link can read cards and answer them: do not share it.</Text>
-            <Code block>{now.remoteUrl}</Code>
-          </Stack>
-        ) : (
-          <EmptyState title="The web page is off" description="Start Tailscale on this Mac, then restart the plugin." icon="globe" />
-        )}
+        <Stack gap="sm">
+          <Text size="sm">Devices in this inbox: {now.devices.join(', ')}</Text>
+          {now.unreachable.map((why) => <Callout tone="warning">{why}</Callout>)}
+          {now.remoteUrl ? (
+            <Stack gap="sm">
+              <Text size="sm">This device's link. Open it in a browser on your Tailscale network, or paste it into this plugin's "Other devices" setting on another computer to see these cards there. Anyone with the link can read cards and answer them: do not share it.</Text>
+              <Code block>{now.remoteUrl}</Code>
+            </Stack>
+          ) : (
+            <EmptyState title="This device's page is off" description="Start Tailscale on this computer, then restart the plugin." icon="globe" />
+          )}
+        </Stack>
       </Tab>
     </Tabs>
   )

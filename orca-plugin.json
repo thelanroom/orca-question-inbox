@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "question-inbox",
   "name": "Question Inbox",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Collects the questions working agents have for you, in one list.",
   "engines": {
     "orca": ">=1.4.248"
@@ -55,11 +55,20 @@
     "settings": [
       {
         "key": "remoteLink",
-        "title": "Remote link",
+        "title": "Other devices",
         "type": "string",
         "default": "",
-        "description": "Leave empty on the computer where your agents run. On a second computer, paste the link from that computer's Question Inbox panel (Remote tab) to see and answer its cards here.",
+        "multiline": true,
+        "description": "The links of your other computers' Question Inbox (from the Remote tab of the panel there), one per line. Their cards then appear in this inbox too, tagged with their device. Restart the plugin after changing this.",
         "placeholder": "http://100.x.y.z:47821/<secret>/"
+      },
+      {
+        "key": "deviceName",
+        "title": "This device's name",
+        "type": "string",
+        "default": "",
+        "description": "The tag on cards from this computer. Empty means Mac, PC or Linux by its system.",
+        "placeholder": "Mac"
       }
     ]
   },
@@ -78,6 +87,9 @@
     },
     {
       "kind": "settings:own"
+    },
+    {
+      "kind": "terminal:send"
     }
   ]
 }

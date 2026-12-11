@@ -1,9 +1,10 @@
 // The card lifecycle over the real worker: real card files in a temporary folder, a stand-in Orca
 // host, and a stand-in `orca` CLI that records what would be typed into the terminal.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, assert, beforeEach, mockHost, mountWorker, test } from 'orca/testing'
+import { afterEach, assert, beforeEach, hostError, mockHost, mountWorker, test } from 'orca/testing'
 import type { Card, Inbox } from './protocol'
 import * as main from './worker'
 
@@ -62,6 +63,7 @@ beforeEach(() => {
   process.env.QUESTION_INBOX_DIR = dir
   process.env.QUESTION_INBOX_WEB_HOST = '127.0.0.1'
   process.env.QUESTION_INBOX_WEB_PORT = '0'
+  process.env.QUESTION_INBOX_POLL_MS = '40'
   fakeCli(true)
 })
 afterEach(async () => {
@@ -372,38 +374,219 @@ test('a flagged card can be dismissed from the web page', async () => {
   assert.equal(stored('1').state, 'closed')
 })
 
-// Remote mode: a second worker, as on the PC, that shows the first one's cards through its web page.
-async function second(remoteLink: string) {
-  const host = mockHost({ capabilities: ['notifications:show', 'settings:own'], settings: { remoteLink } })
-  return mountWorker(main, { host, events: ['agent.status.changed'], hooks: ['agent.tool.before', 'agent.tool.after'] })
+// Several devices: each keeps its own cards and shows the others' through their pages.
+const TOKEN = 's'.repeat(32)
+const link = (port: number) => `http://127.0.0.1:${port}/${TOKEN}/`
+const freePort = () =>
+  new Promise<number>((resolve) => {
+    const probe = createServer().listen(0, '127.0.0.1', () => {
+      const { port } = probe.address() as { port: number }
+      probe.close(() => resolve(port))
+    })
+  })
+/** A stand-in for another device's page; resolves once it listens, with its link. */
+const stub = (handler: Parameters<typeof createServer>[1]) =>
+  new Promise<{ server: ReturnType<typeof createServer>; link: string }>((resolve) => {
+    const server = createServer(handler).listen(0, '127.0.0.1', () => resolve({ server, link: `http://127.0.0.1:${(server.address() as { port: number }).port}/secret/` }))
+  })
+async function until(what: string, check: () => unknown | Promise<unknown>): Promise<void> {
+  for (let i = 0; i < 150; i++) {
+    if (await check()) return
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  }
+  assert.fail(`never happened: ${what}`)
 }
+const mountIt = (settings: Record<string, string>, results: Record<string, unknown> = {}) =>
+  mountWorker(main, {
+    host: mockHost({
+      capabilities: ['workspace:read', 'workspace:write', 'agent:read', 'notifications:show', 'settings:own', 'terminal:send'],
+      settings,
+      results: {
+        'workspace.list': { workspaces: [{ ...WORKSPACE, status: { state: 'active', unread: false, terminalCount: 1, lastActivityAt: null } }], truncated: false },
+        'agents.list': { agents: [] },
+        'terminal.list': { terminals: [{ id: TERM, title: 'Lead' }], truncated: false },
+        ...results
+      }
+    }),
+    events: ['agent.status.changed'], hooks: ['agent.tool.before', 'agent.tool.after']
+  })
 
-test('a second computer lists the first one\'s cards and its answer is typed into the terminal there', async () => {
-  await start()
+/** This device as "Mac" and a second one as "PC", each with its own cards folder and terminal stand-in, linked both ways. */
+async function pair() {
+  const [macPort, pcPort] = [await freePort(), await freePort()]
+  const root = join(dir, '..', 'pc')
+  const pcDir = join(root, 'cards')
+  mkdirSync(pcDir, { recursive: true })
+  const pcLog = join(root, 'sent.log')
+  writeFileSync(join(root, 'orca.sh'), `#!/bin/sh\necho "$@" >> "${pcLog}"\n`)
+  chmodSync(join(root, 'orca.sh'), 0o755)
+  for (const folder of [join(dir, '..'), root]) writeFileSync(join(folder, 'web.json'), JSON.stringify({ token: TOKEN, port: 1 }))
+  const mac = { dir: process.env.QUESTION_INBOX_DIR, cli: process.env.QUESTION_INBOX_ORCA }
+  process.env.QUESTION_INBOX_WEB_PORT = String(macPort)
+  worker = await mountIt({ remoteLink: link(pcPort), deviceName: 'Mac' })
+  Object.assign(process.env, { QUESTION_INBOX_DIR: pcDir, QUESTION_INBOX_ORCA: join(root, 'orca.sh'), QUESTION_INBOX_WEB_PORT: String(pcPort) })
+  const pc = await mountIt({ remoteLink: link(macPort), deviceName: 'PC' })
+  Object.assign(process.env, { QUESTION_INBOX_DIR: mac.dir, QUESTION_INBOX_ORCA: mac.cli })
+  return {
+    pc,
+    pcInbox: () => pc.request('inbox.get') as Promise<Inbox>,
+    pcWrite: (c: Card) => writeFileSync(join(pcDir, `${c.id}.qcard.json`), JSON.stringify(c)),
+    pcStored: (id: string) => JSON.parse(readFileSync(join(pcDir, `${id}.qcard.json`), 'utf8')) as Card,
+    pcSent: () => (existsSync(pcLog) ? readFileSync(pcLog, 'utf8').trim().split('\n') : [])
+  }
+}
+const rows = (now: Inbox) => now.open.map((c) => `${c.device} ${c.id} ${c.summary}`)
+
+test('two linked devices list each other\'s cards by device, without handing them back', async () => {
+  const { pcInbox, pcWrite } = await pair()
   write(card('1'))
-  const far = await second(await web())
-  const listed = (await far.request('inbox.get')) as Inbox
-  assert.equal(listed.remote, true)
-  assert.deepEqual(listed.open.map((c) => [c.id, c.where]), [['1', 'game / fix-login']])
-  assert.deepEqual(far.host.callsOf('notifications.show'), [], 'a card already open when connecting is not news')
-  write(card('2'))
-  await far.request('inbox.get')
-  assert.deepEqual(far.host.callsOf('notifications.show'), [{ title: 'Question from game / fix-login', body: 'Summary 2' }])
-  await assert.rejects(far.request('card.send', { id: '1', choices: [null, null], note: '' }), /Pick an answer/)
-  assert.deepEqual(await far.request('card.send', { id: '1', choices: [0, 1], note: 'from the PC panel' }), { state: 'answered' })
-  assert.deepEqual(sent(), [`terminal send --terminal ${TERM} --text Answer to card 1: Q1 = a (Merge now). Q2 = b (No). Note: from the PC panel --enter --json`])
-  assert.deepEqual(((await far.request('inbox.get')) as Inbox).open.map((c) => c.id), ['2'])
-  assert.equal(((await far.request('inbox.get')) as Inbox).open[0].unread, true)
-  await far.request('card.seen', { id: '2' })
-  assert.ok(stored('2').seenAt, 'opened on the second computer, no longer new on the first')
-  await assert.rejects(far.request('card.open', { id: '2' }), /Not available from this computer/)
+  pcWrite(card('1', { summary: 'PC question', createdAt: 5000 }))
+  await until('the Mac sees the PC card', async () => (await inbox()).open.length === 2)
+  const here = await inbox()
+  assert.deepEqual(rows(here), ['Mac 1 Summary 1', 'PC 0~1 PC question'])
+  assert.deepEqual(here.devices, ['Mac', 'PC'])
+  assert.deepEqual(here.unreachable, [])
+  assert.match(here.open[1].peer ?? '', /^http:\/\/127\.0\.0\.1:\d+\/s{32}\/$/, 'its Details and media come from the PC')
+  assert.equal(here.open[1].localId, '1')
+  await until('the PC sees the Mac card', async () => (await pcInbox()).open.length === 2)
+  // Several polls later there are still two: each device asks the other for its own cards only.
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.deepEqual(rows(await pcInbox()), ['Mac 0~1 Summary 1', 'PC 1 PC question'])
+  assert.deepEqual(rows(await inbox()), ['Mac 1 Summary 1', 'PC 0~1 PC question'])
 })
 
-test('a second computer says why when the link is wrong or the first computer is away', async () => {
-  await start()
-  const url = await web()
-  const wrong = await second(url.replace(/\/[\w-]{32}\/$/, '/not-the-secret/'))
-  await assert.rejects(wrong.request('inbox.get'), /refused the remote link/)
-  const away = await second('http://127.0.0.1:9/secret')
-  await assert.rejects(away.request('inbox.get'), /Cannot reach the other computer/)
+test('an answer is typed into the terminal on the device where the card lives', async () => {
+  const { pc, pcWrite, pcSent, pcStored, pcInbox } = await pair()
+  write(card('1'))
+  pcWrite(card('1', { summary: 'PC question' }))
+  await until('the Mac sees the PC card', async () => (await inbox()).open.length === 2)
+  await assert.rejects(worker.request('card.send', { id: '0~1', choices: [null, null], note: '' }), /Pick an answer/)
+  assert.deepEqual(await worker.request('card.send', { id: '0~1', choices: [1, 0], note: 'from the Mac' }), { state: 'answered' })
+  assert.deepEqual(pcSent(), [`terminal send --terminal ${TERM} --text Answer to card 1: Q1 = b (Wait). Q2 = a (Yes). Note: from the Mac --enter --json`])
+  assert.deepEqual(sent(), [], 'nothing is typed on the Mac')
+  assert.equal(pcStored('1').state, 'answered')
+  assert.equal(stored('1').state, 'open', 'the Mac card with the same number is untouched')
+  assert.deepEqual(rows(await inbox()), ['Mac 1 Summary 1'], 'the list is fresh right after the answer')
+  // And the other way: the PC answers the Mac's card.
+  await until('the PC sees the Mac card', async () => (await pcInbox()).open.length === 1)
+  await pc.request('card.send', { id: '0~1', choices: [0, 1], note: '' })
+  assert.deepEqual(sent(), [`terminal send --terminal ${TERM} --text Answer to card 1: Q1 = a (Merge now). Q2 = b (No). --enter --json`])
+  assert.equal(pcSent().length, 1)
+})
+
+test('opening or dismissing a card of another device happens on that device; its file tab does not open here', async () => {
+  const { pcWrite, pcStored } = await pair()
+  pcWrite(card('1'))
+  pcWrite(card('2', { seenIdle: true, resumed: true }))
+  await until('the Mac sees the PC cards', async () => (await inbox()).open.length === 2)
+  assert.equal((await inbox()).open[0].unread, true)
+  await worker.request('card.seen', { id: '0~1' })
+  assert.ok(pcStored('1').seenAt)
+  assert.equal((await inbox()).open[0].unread, false)
+  await worker.request('card.dismiss', { id: '0~2' })
+  assert.equal(pcStored('2').state, 'closed')
+  await assert.rejects(worker.request('card.open', { id: '0~1' }), /lives on another device/)
+})
+
+test('a card that is new on another device is announced once; one already open when linking is not', async () => {
+  const { pcWrite } = await pair()
+  pcWrite(card('1'))
+  await until('the Mac sees the PC card', async () => (await inbox()).open.length === 1)
+  assert.deepEqual(worker.host.callsOf('notifications.show'), [])
+  pcWrite(card('2'))
+  await until('the Mac sees the second PC card', async () => (await inbox()).open.length === 2)
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  assert.deepEqual(worker.host.callsOf('notifications.show'), [{ title: 'Question from PC: game / fix-login', body: 'Summary 2' }])
+})
+
+test('a device that cannot be reached, or refuses its link, is named and this device\'s cards stay', async () => {
+  process.env.QUESTION_INBOX_POLL_MS = '40'
+  worker = await mountIt({ remoteLink: 'http://127.0.0.1:9/secret/' })
+  write(card('1'))
+  await until('the reason is shown', async () => (await inbox()).unreachable.length === 1)
+  const away = await inbox()
+  assert.match(away.unreachable[0], /Cannot reach the other device/)
+  assert.deepEqual(rows(away), ['Mac 1 Summary 1'])
+  assert.deepEqual(away.devices, ['Mac'])
+  await worker.deactivate()
+  const { server: peer, link: wrong } = await stub((_req, res) => void res.writeHead(404).end('{}'))
+  try {
+    worker = await mountIt({ remoteLink: wrong })
+    await until('the reason is shown', async () => (await inbox()).unreachable.length === 1)
+    assert.match((await inbox()).unreachable[0], /refused its link/)
+  } finally {
+    peer.close()
+  }
+})
+
+test('a device that misses one or two checks keeps its cards; after three it is away', async () => {
+  let up = true
+  let missed = 0
+  const theirs: Inbox = { open: [{ ...card('7'), where: 'game / x', agent: 'Lead', project: 'game', device: 'PC', unread: true, overdue: false }], history: [], dialogs: [], waiting: [], devices: ['PC'], unreachable: [] }
+  const { server: peer, link: theirLink } = await stub((req, res) => {
+    if (up) return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(theirs))
+    missed++
+    req.socket.destroy()
+  })
+  try {
+    process.env.QUESTION_INBOX_POLL_MS = '250'
+    worker = await mountIt({ remoteLink: theirLink })
+    await until('the PC card is listed', async () => (await inbox()).open.length === 1)
+    up = false
+    await until('one check missed', () => missed >= 1)
+    const once = await inbox()
+    assert.deepEqual(rows(once), ['PC 0~7 Summary 7'], 'one miss is not a device gone')
+    assert.deepEqual(once.unreachable, [])
+    await until('three checks missed', async () => (await inbox()).unreachable.length === 1)
+    assert.equal(missed, 3)
+    assert.deepEqual(rows(await inbox()), [])
+  } finally {
+    peer.close()
+  }
+})
+
+test('a list opens at once even when another device does not answer', async () => {
+  const { server: peer, link: silent } = await stub(() => {})   // accepts, never answers
+  try {
+    worker = await mountIt({ remoteLink: silent })
+    write(card('1'))
+    const before = realNow()
+    assert.deepEqual(rows(await inbox()), ['Mac 1 Summary 1'])
+    assert.ok(realNow() - before < 1000, `took ${realNow() - before} ms`)
+  } finally {
+    peer.closeAllConnections()
+    peer.close()
+  }
+})
+
+// Where the CLI cannot be used (Windows) the answer goes through the host, which only types into the worktree in view.
+test('without the CLI the answer is typed through Orca, showing the terminal\'s workspace when Orca asks for it', async () => {
+  process.env.QUESTION_INBOX_ORCA = ''
+  let inView = false
+  const typed: unknown[] = []
+  worker = await mountIt({}, {
+    'workspace.open': () => ((inView = true), { opened: true }),
+    'terminal.sendText': (params: unknown) => {
+      if (!inView) throw hostError('not_permitted', 'terminal is outside the active worktree')
+      typed.push(params)
+      return { accepted: true }
+    }
+  })
+  write(card('1'))
+  await inbox()
+  assert.deepEqual(await worker.request('card.send', { id: '1', choices: [0, 0], note: '' }), { state: 'answered' })
+  assert.deepEqual(typed, [{ terminalId: TERM, text: 'Answer to card 1: Q1 = a (Merge now). Q2 = a (Yes).', enter: true }])
+  assert.deepEqual(worker.host.callsOf('workspace.open'), [{ workspaceId: WORKSPACE.id }])
+  assert.deepEqual(sent(), [])
+})
+
+test('without the CLI a refused answer leaves the question open and says so', async () => {
+  process.env.QUESTION_INBOX_ORCA = ''
+  worker = await mountIt({}, { 'terminal.sendText': () => { throw hostError('not_permitted', 'terminal is outside the active worktree') } })
+  write(card('1'))
+  await inbox()
+  assert.deepEqual(await worker.request('card.send', { id: '1', choices: [0, 0], note: '' }), { state: 'open' })
+  assert.equal(stored('1').state, 'open')
+  assert.equal(stored('1').answer, undefined)
+  assert.deepEqual(worker.host.callsOf('notifications.show').at(-1), { title: 'Answer to card 1 was not delivered', body: 'The card is open again: answer it once more.' })
 })

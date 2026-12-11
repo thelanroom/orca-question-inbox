@@ -1,11 +1,14 @@
 /// <reference types="node" />
-// The plugin's worker (Node). With no remote link set it runs where the agents run and owns the
-// cards (local.ts); with one, it shows another computer's cards through its web page (remote.ts).
+// The plugin's worker (Node): one inbox over this device's cards and those of the linked devices.
+import { existsSync } from 'node:fs'
+import { homedir, platform } from 'node:os'
+import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { Backend } from './backend'
-import { startLocal } from './local'
-import { startRemote } from './remote'
+import { startHub } from './hub'
+import { tailscaleAddress } from './web'
 
+const MAC_CLI = '/Applications/Orca.app/Contents/Resources/bin/orca'
 const running = new Set<Promise<Backend>>()
 
 export function deactivate(): void {
@@ -14,9 +17,22 @@ export function deactivate(): void {
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
-  // The setting is read asynchronously, but handlers must exist before the first panel request.
-  const backend = orca.settings.get('remoteLink').catch(() => '').then((link) =>
-    typeof link === 'string' && link.trim() ? startRemote(orca, link.trim()) : startLocal(orca)
+  // Read now, not at import or after a wait, so a test can give each worker its own folder and stand-ins.
+  const env = process.env
+  const dir = env.QUESTION_INBOX_DIR ?? join(homedir(), '.orca-question-inbox', 'cards')
+  // On Windows the CLI is a .cmd, which Node only runs through a shell: not with text an agent or a note supplies.
+  const cli = env.QUESTION_INBOX_ORCA !== undefined ? env.QUESTION_INBOX_ORCA || null : existsSync(MAC_CLI) ? MAC_CLI : null
+  const webHost = env.QUESTION_INBOX_WEB_HOST ?? tailscaleAddress()
+  const webPort = env.QUESTION_INBOX_WEB_PORT ? Number(env.QUESTION_INBOX_WEB_PORT) : undefined
+  const text = (key: string) => orca.settings.get(key).then((v) => (typeof v === 'string' ? v.trim() : ''), () => '')
+
+  // The settings are read asynchronously, but handlers must exist before the first panel request.
+  const backend = Promise.all([text('remoteLink'), text('deviceName')]).then(([links, name]) =>
+    startHub(orca, {
+      dir, cli, webHost, webPort, pollMs: env.QUESTION_INBOX_POLL_MS ? Number(env.QUESTION_INBOX_POLL_MS) : undefined,
+      device: name || (platform() === 'darwin' ? 'Mac' : platform() === 'win32' ? 'PC' : 'Linux'),
+      peers: links.split(/[\s,]+/).filter(Boolean)
+    })
   )
   running.add(backend)
   orca.panels.handle('inbox.get', async () => (await backend).handlers['inbox.get'](undefined))

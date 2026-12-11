@@ -18,6 +18,7 @@ export const PAGE = `<!doctype html>
   .tag { font-size: 11px; margin-left: 6px; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--line); }
   .tags { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
   .tags .tag { margin-left: 0; }
+  .tag.device { border-color: #16a34a; color: #16a34a; }
   .tag.new { border-color: var(--accent); color: var(--accent); }
   .tag.long { border-color: #dc2626; color: #dc2626; }
   .tag.state { border-color: var(--warn); color: var(--warn); }
@@ -57,19 +58,20 @@ const linked = location.hash.startsWith('#card-') ? location.hash.slice(6) : nul
 const openDetails = new Set(linked ? [linked] : [])
 let shown = ''
 // Filters narrow what is drawn, never what the page title counts.
-const filter = { project: '', status: '', search: '' }
+const filter = { device: '', project: '', status: '', search: '' }
+let several = false   // more than one device: only then is a device tag worth its room
 const STATUS = {
   new: ['New', (c) => c.unread],
   overdue: ['Waiting long', (c) => c.overdue],
   flagged: ['Maybe answered', (c) => c.state === 'open' && !!c.resumed],
   sent: ['Sent, not delivered', (c) => c.state === 'sent']
 }
-const inProject = (row) => !filter.project || row.project === filter.project
+const inProject = (row) => (!filter.project || row.project === filter.project) && (!filter.device || row.device === filter.device)
 const found = (...texts) => texts.join('\\n').toLowerCase().includes(filter.search.trim().toLowerCase())
 const shows = (card) => inProject(card) && (!filter.status || STATUS[filter.status][1](card)) &&
   found(card.summary, card.agent, card.where, ...card.questions.map((q) => q.question))
 function tags(card) {
-  const box = el('div', { className: 'tags' }, el('span', { className: 'tag' }, card.project))
+  const box = el('div', { className: 'tags' }, several ? el('span', { className: 'tag device' }, card.device) : null, el('span', { className: 'tag' }, card.project))
   if (card.unread) box.append(el('span', { className: 'tag new' }, 'New'))
   if (card.overdue) box.append(el('span', { className: 'tag long' }, 'Waiting long'))
   if (card.state === 'sent') box.append(el('span', { className: 'tag state' }, 'Sent, not delivered'))
@@ -99,7 +101,8 @@ function media(card) {
   if (!card.media.length) return null
   const box = el('div')
   card.media.forEach((path, i) => {
-    const src = 'media?card=' + encodeURIComponent(card.id) + '&i=' + i
+    // A card of another device is served by that device.
+    const src = (card.peer || '') + 'media?card=' + encodeURIComponent(card.localId || card.id) + '&i=' + i
     const video = /\\.(mp4|mov|webm)$/i.test(path)
     box.append(video ? el('video', { src, controls: true, preload: 'metadata' }) : el('img', { src, loading: 'lazy' }),
       el('div', { className: 'muted' }, path.split('/').pop()))
@@ -197,10 +200,12 @@ function drawFilters(inbox) {
   const projects = [...new Set([...inbox.open, ...inbox.history, ...inbox.dialogs, ...inbox.waiting].map((r) => r.project))].sort()
   if (filter.project && !projects.includes(filter.project)) filter.project = ''
   const scope = inbox.open.filter(inProject)
-  const active = filter.project || filter.status || filter.search.trim()
+  if (filter.device && !inbox.devices.includes(filter.device)) filter.device = ''
+  const active = filter.device || filter.project || filter.status || filter.search.trim()
   const clear = el('button', null, 'Clear filters')
-  clear.addEventListener('click', () => { filter.project = filter.status = filter.search = ''; input.value = ''; render(JSON.parse(shown)) })
+  clear.addEventListener('click', () => { filter.device = filter.project = filter.status = filter.search = ''; input.value = ''; render(JSON.parse(shown)) })
   box.replaceChildren(
+    ...(several ? [pick('device', 'All devices', inbox.devices.map((d) => [d, d + ' (' + inbox.open.filter((c) => c.device === d).length + ')']))] : []),
     pick('project', 'All projects', projects.map((p) => [p, p + ' (' + inbox.open.filter((c) => c.project === p).length + ')'])),
     pick('status', 'Any status', Object.entries(STATUS).map(([value, s]) => [value, s[0] + ' (' + scope.filter(s[1]).length + ')'])),
     input, ...(active ? [clear] : []))
@@ -218,16 +223,17 @@ const openIdNow = () => openIdOf(JSON.parse(shown))
 
 function render(inbox) {
   document.title = (inbox.open.length ? '(' + inbox.open.length + ') ' : '') + 'Question Inbox'
+  several = inbox.devices.length > 1
   drawFilters(inbox)
   const cards = inbox.open.filter(shows)
-  const active = filter.project || filter.status || filter.search.trim()
+  const active = filter.device || filter.project || filter.status || filter.search.trim()
   // A status or a search is about cards; dialog questions and stopped agents only follow the project.
   const cardsOnly = filter.status || filter.search.trim()
   const dialogs = cardsOnly ? [] : inbox.dialogs.filter(inProject)
   const waiting = cardsOnly ? [] : inbox.waiting.filter(inProject)
   const history = inbox.history.filter((c) => inProject(c) && found(c.summary, c.agent, c.where))
-  document.getElementById('status').textContent = !inbox.open.length && !inbox.dialogs.length ? 'No questions waiting.'
-    : active ? 'Showing ' + cards.length + ' of ' + inbox.open.length + ' open cards.' : ''
+  document.getElementById('status').textContent = [...inbox.unreachable, !inbox.open.length && !inbox.dialogs.length ? 'No questions waiting.'
+    : active ? 'Showing ' + cards.length + ' of ' + inbox.open.length + ' open cards.' : ''].filter(Boolean).join(' ')
   const openId = openIdOf(inbox)
   document.getElementById('open').replaceChildren(...cards.map((card) => openCard(card, openId)))
   const other = []

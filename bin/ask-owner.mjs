@@ -4,6 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const DIR = process.env.QUESTION_INBOX_DIR ?? join(homedir(), '.orca-question-inbox', 'cards')
 const MEDIA = /\.(png|jpe?g|webp|gif|mp4|mov|webm)$/i
@@ -88,4 +89,5 @@ function main() {
   )
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main()
+// pathToFileURL, not string joining: on Windows the script path is C:\\..., not a URL path.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main()

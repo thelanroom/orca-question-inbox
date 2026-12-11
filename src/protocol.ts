@@ -35,6 +35,11 @@ export type CardRow = Card & {
   where: string
   agent: string
   project: string
+  /** The computer whose agent asked, such as Mac or PC. */
+  device: string
+  /** Set when the card lives on another device: that device's link, and the card's id there. */
+  peer?: string
+  localId?: string
   /** Open and never opened by you. */
   unread: boolean
   /** Open and waiting longer than OVERDUE_MS. */
@@ -47,12 +52,14 @@ export type DialogRow = {
   terminalId: string
   where: string
   project: string
+  device: string
+  peer?: string
   agent: string
   since: number
   questions: { question: string; options: string[] }[]
 }
 /** An agent that stopped without filing a card. */
-export type WaitingRow = { terminalId: string; where: string; project: string; agent: string; since: number; needsYou: boolean }
+export type WaitingRow = { terminalId: string; where: string; project: string; device: string; peer?: string; agent: string; since: number; needsYou: boolean }
 
 export type Inbox = {
   open: CardRow[]
@@ -61,8 +68,10 @@ export type Inbox = {
   waiting: WaitingRow[]
   /** The link that opens the inbox in a browser on another computer; absent when the page is off. */
   remoteUrl?: string
-  /** These cards live on another computer (remote.ts): no terminals or files to open here. */
-  remote?: boolean
+  /** This device first, then the linked ones that answered. */
+  devices: string[]
+  /** Linked devices that could not be reached, each with the reason. */
+  unreachable: string[]
 }
 
 declare module 'orca' {

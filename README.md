@@ -38,14 +38,24 @@ Tailscale address, port 47821, and every path starts with a secret kept in
 link can read cards and answer them. To get a new secret, delete `web.json` and restart the
 plugin (`orca plugin restart local.question-inbox`). With Tailscale off, the page is off.
 
-### The same panel on the second computer
+### Several devices in one inbox
 
-Install the plugin in Orca on the second computer too and paste the link into its setting
-"Remote link" (Settings, Plugins, Question Inbox). Its worker then runs in remote mode
-(`src/remote.ts`): it fetches the cards from the first computer's web page every five seconds,
-notifies you of new ones and passes Send and Dismiss back. The panel is the same; Details opens
-the card on the web page, and there are no "Go to terminal" buttons. With the setting empty the
-plugin runs in local mode (`src/local.ts`).
+Every device that runs agents has the plugin, keeps its own cards in its own
+`~/.orca-question-inbox/cards` and serves its own page. To see another device's cards here, paste
+that device's link (its panel's Remote tab) into this device's setting "Other devices" (Settings,
+Plugins, Question Inbox), one link per line, and restart the plugin. Link both ways to see
+everything on both.
+
+`src/hub.ts` asks each linked device for its own cards every five seconds (`api/inbox?own`, so
+two devices linked both ways do not hand each other's cards back) and merges them with this
+device's (`src/local.ts`). Each row carries its device, named by the setting "This device's
+name" (default Mac, PC or Linux). With more than one device the lists show a device tag and a
+device filter. A card of another device has the id `<link number>~<its id there>`: Send, Dismiss
+and "seen" go to the device where the card lives, which types the answer into its own terminal;
+Details opens that device's page, and there is no "Go to terminal".
+
+A list never waits for another device. One that misses three checks in a row is named above the
+list and its cards leave the list until it answers again.
 
 ## Install
 
@@ -63,6 +73,11 @@ panel is tested for drawing many cards; the detail tab and the web page's looks 
 ## Limits
 
 - Claude Code agents in local Orca terminals only.
+- Off macOS there is no CLI the worker can run safely (on Windows it is a `.cmd`, which Node only
+  runs through a shell), so the answer goes through the host's `terminal.sendText`. The host only
+  types into the worktree in view: when it refuses, the worker shows the terminal's workspace
+  (`workspace.open`) and tries again, so the view can jump when an answer is delivered. A refused
+  answer leaves the card open. Checked on the Mac with the CLI switched off; not run on Windows.
 - Answers are delivered through the Orca CLI in `/Applications/Orca.app`, because the plugin
   host's own `terminal.sendText` reaches only the focused worktree.
 - An agent whose terminal closed stays under "Stopped" until the plugin restarts, unless it had

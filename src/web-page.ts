@@ -24,7 +24,10 @@ export const PAGE = `<!doctype html>
   .error { color: #dc2626; font-size: 13px; }
   .detail { white-space: pre-wrap; margin: 8px 0; }
   img, video { display: block; max-width: 100%; max-height: 70vh; border-radius: 8px; margin: 8px 0 2px; }
-  details > summary { cursor: pointer; color: var(--accent); margin-top: 8px; }
+  details.more > summary { cursor: pointer; color: var(--accent); margin-top: 8px; }
+  details.card > summary { cursor: pointer; list-style: none; }
+  details.card > summary::-webkit-details-marker { display: none; }
+  details.card:not([open]) > summary .summary { font-weight: 500; margin: 2px 0 0; }
 </style>
 </head>
 <body>
@@ -39,6 +42,7 @@ export const PAGE = `<!doctype html>
 <script>
 const LETTERS = 'abcd'
 const drafts = {}      // card id -> { choices, note }: what you picked but have not sent
+let expanded = null    // the one open card: null until you pick (a lone card opens itself), '' once you close all
 // A link ending in #card-<id> (the Details button of a remote panel) opens that card's details.
 const linked = location.hash.startsWith('#card-') ? location.hash.slice(6) : null
 const openDetails = new Set(linked ? [linked] : [])
@@ -75,18 +79,29 @@ function media(card) {
 }
 
 function detail(card) {
-  const node = el('details', { open: openDetails.has(card.id) },
+  const node = el('details', { className: 'more', open: openDetails.has(card.id) },
     el('summary', null, 'Details' + (card.media.length ? ' and ' + card.media.length + ' picture(s) or video(s)' : '')),
     el('div', { className: 'detail' }, card.detail), media(card))
   node.addEventListener('toggle', () => node.open ? openDetails.add(card.id) : openDetails.delete(card.id))
   return node
 }
 
-function openCard(card) {
+function openCard(card, openId) {
   const draft = drafts[card.id] || (drafts[card.id] = { choices: card.questions.map(() => null), note: '' })
   const sent = card.state === 'sent'
   const error = el('div', { className: 'error' })
-  const box = el('div', { className: 'card', id: 'card-' + card.id }, who(card, card.createdAt), el('div', { className: 'summary' }, card.summary))
+  const count = card.questions.length
+  const state = sent ? ' · sent, waiting to deliver' : card.resumed ? ' · agent has worked since asking' : ''
+  const head = who(card, card.createdAt)
+  head.append(' · ' + count + ' question' + (count > 1 ? 's' : '') + state)
+  // A row per card so many fit on a screen; one opens at a time.
+  const box = el('details', { className: 'card', id: 'card-' + card.id, open: card.id === openId }, el('summary', null, head, el('div', { className: 'summary' }, card.summary)))
+  box.addEventListener('toggle', () => {
+    const was = expanded
+    if (box.open) expanded = card.id
+    else if (openIdNow() === card.id) expanded = ''
+    if (expanded !== was) render(JSON.parse(shown))
+  })
   card.questions.forEach((q, i) => {
     box.append(el('h3', null, (card.questions.length > 1 ? 'Q' + (i + 1) + '. ' : '') + q.question))
     q.options.forEach((o, j) => {
@@ -135,10 +150,20 @@ function historyCard(card) {
   return box
 }
 
+// Several cards start closed so the whole list fits on a screen; a lone or linked card opens itself.
+function openIdOf(inbox) {
+  if (inbox.open.some((c) => c.id === expanded)) return expanded
+  if (expanded !== null) return ''
+  if (linked && inbox.open.some((c) => c.id === linked)) return linked
+  return inbox.open.length === 1 ? inbox.open[0].id : ''
+}
+const openIdNow = () => openIdOf(JSON.parse(shown))
+
 function render(inbox) {
   document.title = (inbox.open.length ? '(' + inbox.open.length + ') ' : '') + 'Question Inbox'
   document.getElementById('status').textContent = inbox.open.length || inbox.dialogs.length ? '' : 'No questions waiting.'
-  document.getElementById('open').replaceChildren(...inbox.open.map(openCard))
+  const openId = openIdOf(inbox)
+  document.getElementById('open').replaceChildren(...inbox.open.map((card) => openCard(card, openId)))
   const other = []
   for (const d of inbox.dialogs) {
     other.push(el('div', { className: 'card' }, who(d, d.since),

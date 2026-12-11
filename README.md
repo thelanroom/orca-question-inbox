@@ -12,7 +12,8 @@ You pick answers there; each answer is typed into the asking agent's terminal.
   cards stay there as the history.
 - The worker (`src/worker.ts`) watches that folder, notifies you, updates the status bar count and
   delivers your answer with `orca terminal send`. A busy agent gets the answer when it stops.
-- The panel (`src/panel.tsx`) lists open cards (longest waiting first), questions asked through
+- The panel (`src/panel.tsx`) lists open cards as one row each (longest waiting first; one opens
+  at a time, and a lone card opens itself), questions asked through
   Claude's own dialog (answered in the terminal) and agents that stopped without a card.
 - The detail tab (`editor/main.ts`) opens a card file and shows the full text, every option and
   the pictures and videos the card lists.
@@ -54,8 +55,6 @@ panel is tested for drawing many cards; the detail tab and the web page's looks 
 
 ## Limits
 
-- The panel draws every open card in full. Orca refuses a panel drawing over 512 KiB, which the
-  largest card shape (4 questions of 4 options) reaches near 190 open cards; 100 are tested.
 - Claude Code agents in local Orca terminals only.
 - Answers are delivered through the Orca CLI in `/Applications/Orca.app`, because the plugin
   host's own `terminal.sendText` reaches only the focused worktree.

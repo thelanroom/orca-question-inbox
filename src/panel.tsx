@@ -12,6 +12,8 @@ const drafts = atom<Record<string, Draft>>({})
 const errors = atom<Record<string, string>>({})
 /** Why the inbox could not be loaded, such as an unreachable remote computer. */
 const failure = atom('')
+/** The one open card: null until you pick (a lone card then opens itself); '' once you close all. */
+const expanded = atom<string | null>(null)
 
 const LETTERS = 'abcd'
 const draftOf = (card: CardRow): Draft => read(drafts)[card.id] ?? { choices: card.questions.map(() => null), note: '' }
@@ -57,7 +59,24 @@ function Who({ row, at }: { row: { where: string; agent: string }; at: number })
   )
 }
 
-function OpenCard({ card }: { card: CardRow }) {
+/** A row per card so many fit on a screen; only the open one draws its questions. */
+function OpenCard({ card, open }: { card: CardRow; open: boolean }) {
+  const sent = card.state === 'sent'
+  const count = card.questions.length
+  const state = sent ? ' · sent, waiting to deliver' : card.resumed ? ' · agent has worked since asking' : ''
+  return (
+    <Collapsible
+      title={card.summary}
+      description={`${card.where} · ${card.agent} · ${count} question${count > 1 ? 's' : ''}${state}`}
+      open={open}
+      onChange={(now) => set(expanded, now ? card.id : '')}
+    >
+      {open ? <OpenCardBody card={card} /> : null}
+    </Collapsible>
+  )
+}
+
+function OpenCardBody({ card }: { card: CardRow }) {
   const draft = draftOf(card)
   const sent = card.state === 'sent'
   const error = read(errors)[card.id]
@@ -65,7 +84,6 @@ function OpenCard({ card }: { card: CardRow }) {
     <Card>
       <Stack gap="sm">
         <Who row={card} at={card.createdAt} />
-        <Text weight="medium">{card.summary}</Text>
         {card.questions.map((q, i) => (
           <RadioGroup
             label={card.questions.length > 1 ? `Q${i + 1}. ${q.question}` : q.question}
@@ -140,12 +158,15 @@ export default function Panel() {
   }
   if (!now) return <Text muted>Loading</Text>
   const nothing = !now.open.length && !now.dialogs.length
+  const picked = read(expanded)
+  // Several cards start closed so the whole list fits on a screen; a lone card opens itself.
+  const openId = now.open.some((c) => c.id === picked) ? picked : picked === null && now.open.length === 1 ? now.open[0].id : ''
   return (
     <Tabs label="Questions" defaultValue="open">
       <Tab value="open" label={`Open (${now.open.length + now.dialogs.length})`}>
         <Stack gap="md">
           {nothing ? <EmptyState title="No questions waiting" icon="check" /> : null}
-          {now.open.map((card) => <OpenCard card={card} />)}
+          {now.open.map((card) => <OpenCard card={card} open={card.id === openId} />)}
           {now.dialogs.map((row) => (
             <Card>
               <Stack gap="xs">

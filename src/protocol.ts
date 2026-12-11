@@ -1,0 +1,57 @@
+// The card format and the panel/editor <-> worker contract, declared once.
+
+export type Option = { label: string; effect: string }
+export type Question = { question: string; options: Option[]; recommended: number; why: string }
+export type Answer = { choices: (number | null)[]; note: string; sentAt: number; deliveredAt?: number }
+
+/** One file in the cards folder, written by bin/ask-owner.mjs and updated by the worker. */
+export type Card = {
+  id: string
+  state: 'open' | 'sent' | 'answered' | 'closed'
+  createdAt: number
+  terminalId: string
+  workspaceId: string
+  cwd: string
+  summary: string
+  detail: string
+  questions: Question[]
+  media: string[]
+  notified?: boolean
+  /** The agent was seen stopped after filing, so a later "working" means it got an answer. */
+  seenIdle?: boolean
+  /** The agent worked again before an answer was sent from the list: it may have its answer. */
+  resumed?: boolean
+  answer?: Answer
+  closedReason?: string
+  closedAt?: number
+}
+
+/** A card with the names the list shows. */
+export type CardRow = Card & { where: string; agent: string }
+/** A question an agent asked through Claude's own dialog: answered in the terminal. */
+export type DialogRow = {
+  terminalId: string
+  where: string
+  agent: string
+  since: number
+  questions: { question: string; options: string[] }[]
+}
+/** An agent that stopped without filing a card. */
+export type WaitingRow = { terminalId: string; where: string; agent: string; since: number; needsYou: boolean }
+
+export type Inbox = { open: CardRow[]; history: CardRow[]; dialogs: DialogRow[]; waiting: WaitingRow[] }
+
+declare module 'orca' {
+  interface PluginRequests {
+    'inbox.get': { output: Inbox }
+    'card.send': { input: { id: string; choices: (number | null)[]; note: string }; output: { state: Card['state'] } }
+    'card.dismiss': { input: { id: string }; output: { ok: true } }
+    'card.open': { input: { id: string }; output: { ok: true } }
+    'terminal.focus': { input: { terminalId: string }; output: { ok: true } }
+    /** One chunk of a media file a card lists, base64; `size` is the whole file's length. */
+    'media.read': { input: { path: string; offset: number }; output: { base64: string; size: number } }
+  }
+  interface PluginPanelEvents {
+    'inbox.changed': Inbox
+  }
+}

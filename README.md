@@ -1,0 +1,39 @@
+# Question Inbox
+
+An Orca plugin that collects the questions your working agents have for you in one sidebar list.
+You pick answers there; each answer is typed into the asking agent's terminal.
+
+## How it works
+
+- An agent files a card with `bin/ask-owner.mjs <card.json>` and ends its turn. The command
+  refuses a card without a short summary, a detail text, 2 to 4 options with their effects, and a
+  recommendation. The rules for agents are in `skill/ask-owner/SKILL.md`.
+- Cards are plain files in `~/.orca-question-inbox/cards/<id>.qcard.json`; answered and closed
+  cards stay there as the history.
+- The worker (`src/worker.ts`) watches that folder, notifies you, updates the status bar count and
+  delivers your answer with `orca terminal send`. A busy agent gets the answer when it stops.
+- The panel (`src/panel.tsx`) lists open cards (longest waiting first), questions asked through
+  Claude's own dialog (answered in the terminal) and agents that stopped without a card.
+- The detail tab (`editor/main.ts`) opens a card file and shows the full text, every option and
+  the pictures and videos the card lists.
+
+A card closes on its own when its terminal has been gone for a minute. When the agent works again
+before you answer from the list, the card stays open with a Dismiss button: you may have answered
+in the terminal, or typed something unrelated.
+
+## Install
+
+1. `orca plugin dev load ~/Amanotes/orca-question-inbox` and approve what it prints.
+2. `orca repo add ~/.orca-question-inbox/cards` once: the Details button opens a card through
+   that folder.
+3. Link `skill/ask-owner` into your agent's skills folder.
+
+## Limits
+
+- Claude Code agents in local Orca terminals only.
+- Answers are delivered through the Orca CLI in `/Applications/Orca.app`, because the plugin
+  host's own `terminal.sendText` reaches only the focused worktree.
+- An agent whose terminal closed stays under "Stopped" until the plugin restarts, unless it had
+  an open card.
+- No automated tests yet: the flows were checked by hand with `orca plugin dev emit` and
+  `dev hook`.

@@ -1,0 +1,161 @@
+// The sidebar list: open cards with their answers, dialog questions, stopped agents, history.
+import {
+  atom, Badge, Button, Callout, Card, Collapsible, EmptyState, plugin, RadioGroup, read, RelativeTime,
+  Row, set, Stack, Tab, Tabs, Text, Textarea, update, type PanelContext
+} from 'orca'
+import type { CardRow, Inbox } from './protocol'
+
+type Draft = { choices: (number | null)[]; note: string }
+
+const inbox = atom<Inbox | null>(null)
+const drafts = atom<Record<string, Draft>>({})
+const errors = atom<Record<string, string>>({})
+
+const LETTERS = 'abcd'
+const draftOf = (card: CardRow): Draft => read(drafts)[card.id] ?? { choices: card.questions.map(() => null), note: '' }
+const edit = (card: CardRow, change: (d: Draft) => Draft) =>
+  update(drafts, (all) => ({ ...all, [card.id]: change(all[card.id] ?? { choices: card.questions.map(() => null), note: '' }) }))
+
+async function send(card: CardRow): Promise<void> {
+  const draft = draftOf(card)
+  try {
+    await plugin.request('card.send', { id: card.id, choices: draft.choices, note: draft.note })
+    update(errors, ({ [card.id]: _, ...rest }) => rest)
+  } catch (e) {
+    update(errors, (all) => ({ ...all, [card.id]: e instanceof Error ? e.message : String(e) }))
+  }
+}
+
+const focus = (terminalId: string) => void plugin.request('terminal.focus', { terminalId })
+const details = (id: string) => void plugin.request('card.open', { id })
+
+export function setup(ctx: PanelContext): void {
+  ctx.subscriptions.push(plugin.on('inbox.changed', (now) => set(inbox, now)))
+  void plugin.request('inbox.get').then((now) => set(inbox, now))
+}
+
+function Who({ row, at }: { row: { where: string; agent: string }; at: number }) {
+  return (
+    <Text muted size="xs">
+      {row.where} · {row.agent} · <RelativeTime at={at} />
+    </Text>
+  )
+}
+
+function OpenCard({ card }: { card: CardRow }) {
+  const draft = draftOf(card)
+  const sent = card.state === 'sent'
+  const error = read(errors)[card.id]
+  return (
+    <Card>
+      <Stack gap="sm">
+        <Who row={card} at={card.createdAt} />
+        <Text weight="medium">{card.summary}</Text>
+        {card.questions.map((q, i) => (
+          <RadioGroup
+            label={card.questions.length > 1 ? `Q${i + 1}. ${q.question}` : q.question}
+            disabled={sent}
+            value={String((sent ? card.answer?.choices[i] : draft.choices[i]) ?? '')}
+            options={q.options.map((o, j) => ({
+              value: String(j),
+              label: `${LETTERS[j]}. ${o.label}${j + 1 === q.recommended ? ' (recommended)' : ''}`,
+              description: j + 1 === q.recommended ? `${o.effect} Why: ${q.why}` : o.effect
+            }))}
+            onChange={(value) => edit(card, (d) => ({ ...d, choices: d.choices.map((c, k) => (k === i ? Number(value) : c)) }))}
+          />
+        ))}
+        {sent ? (
+          <Badge tone="warning">Sent, waiting to deliver: the agent is busy</Badge>
+        ) : (
+          <Textarea label="Note" labelHidden rows={2} placeholder="A note, or a different answer" value={draft.note}
+            onChange={(note) => edit(card, (d) => ({ ...d, note }))} />
+        )}
+        {card.resumed && !sent ? <Callout tone="warning">The agent has worked since asking. If you already answered in its terminal, dismiss this card.</Callout> : null}
+        {error ? <Callout tone="danger">{error}</Callout> : null}
+        <Row gap="xs" wrap>
+          {sent ? null : <Button onPress={() => send(card)}>Send</Button>}
+          <Button variant="outline" icon="file-text" onPress={() => details(card.id)}>Details</Button>
+          <Button variant="ghost" icon="terminal" onPress={() => focus(card.terminalId)}>Go to terminal</Button>
+          {card.resumed && !sent ? <Button variant="ghost" icon="close" onPress={() => void plugin.request('card.dismiss', { id: card.id })}>Dismiss</Button> : null}
+        </Row>
+      </Stack>
+    </Card>
+  )
+}
+
+function History({ cards }: { cards: CardRow[] }) {
+  if (!cards.length) return <EmptyState title="No answered questions yet" icon="check" />
+  return (
+    <Stack gap="sm">
+      {cards.map((card) => (
+        <Card>
+          <Stack gap="xs">
+            <Who row={card} at={card.closedAt ?? card.answer?.sentAt ?? card.createdAt} />
+            <Text>{card.summary}</Text>
+            {card.state === 'closed' ? <Text muted size="sm">{card.closedReason}</Text> : null}
+            {card.answer
+              ? card.questions.map((q, i) => {
+                  const choice = card.answer!.choices[i]
+                  return <Text size="sm">{choice == null ? 'See note' : `${LETTERS[choice]}. ${q.options[choice].label}`}</Text>
+                })
+              : null}
+            {card.answer?.note ? <Text size="sm">Note: {card.answer.note}</Text> : null}
+            <Row>
+              <Button variant="ghost" size="sm" icon="file-text" onPress={() => details(card.id)}>Details</Button>
+            </Row>
+          </Stack>
+        </Card>
+      ))}
+    </Stack>
+  )
+}
+
+export default function Panel() {
+  const now = read(inbox)
+  if (!now) return <Text muted>Loading</Text>
+  const nothing = !now.open.length && !now.dialogs.length
+  return (
+    <Tabs label="Questions" defaultValue="open">
+      <Tab value="open" label={`Open (${now.open.length + now.dialogs.length})`}>
+        <Stack gap="md">
+          {nothing ? <EmptyState title="No questions waiting" icon="check" /> : null}
+          {now.open.map((card) => <OpenCard card={card} />)}
+          {now.dialogs.map((row) => (
+            <Card>
+              <Stack gap="xs">
+                <Who row={row} at={row.since} />
+                {row.questions.map((q) => (
+                  <Stack gap="xs">
+                    <Text weight="medium">{q.question}</Text>
+                    <Text muted size="sm">{q.options.join(' / ')}</Text>
+                  </Stack>
+                ))}
+                <Text muted size="xs">Asked in the terminal's own dialog: answer it there.</Text>
+                <Row>
+                  <Button variant="outline" icon="terminal" onPress={() => focus(row.terminalId)}>Go to terminal</Button>
+                </Row>
+              </Stack>
+            </Card>
+          ))}
+          {now.waiting.length ? (
+            <Collapsible title={`Stopped, no question filed (${now.waiting.length})`} defaultOpen={nothing}>
+              <Stack gap="xs">
+                {now.waiting.map((row) => (
+                  <Row justify="between" align="center">
+                    <Text muted size="sm" truncate>
+                      {row.needsYou ? 'Needs you' : 'Stopped'} · {row.where} · {row.agent} · <RelativeTime at={row.since} />
+                    </Text>
+                    <Button variant="ghost" size="sm" icon="terminal" onPress={() => focus(row.terminalId)}>Go</Button>
+                  </Row>
+                ))}
+              </Stack>
+            </Collapsible>
+          ) : null}
+        </Stack>
+      </Tab>
+      <Tab value="history" label="History">
+        <History cards={now.history} />
+      </Tab>
+    </Tabs>
+  )
+}

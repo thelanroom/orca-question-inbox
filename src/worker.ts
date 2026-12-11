@@ -1,0 +1,270 @@
+/// <reference types="node" />
+// The plugin's worker (Node). It owns the cards folder, knows which agents are stopped,
+// delivers answers into terminals and reads media for the detail tab.
+import { execFile } from 'node:child_process'
+import { existsSync, watch } from 'node:fs'
+import { mkdir, open, readFile, readdir, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import type { OrcaWorkerApi } from 'orca/worker'
+import type { Card, CardRow, DialogRow, Inbox, WaitingRow } from './protocol'
+
+const DIR = process.env.QUESTION_INBOX_DIR ?? join(homedir(), '.orca-question-inbox', 'cards')
+// Answers are JSON capped at 1 MiB; 512 KiB of bytes is ~683 KiB of base64.
+const CHUNK = 512 * 1024
+const HISTORY = 50
+const GONE_MS = 60_000
+const APP_CLI = '/Applications/Orca.app/Contents/Resources/bin/orca'
+const ORCA = existsSync(APP_CLI) ? APP_CLI : 'orca'
+
+type AgentState = 'working' | 'blocked' | 'waiting' | 'done'
+type Agent = { state: AgentState; title: string; workspaceId: string | null; since: number }
+type Dialog = { callId?: string; since: number; questions: DialogRow['questions'] }
+
+export default function activate(orca: OrcaWorkerApi): void {
+  const cards = new Map<string, Card>()
+  const agents = new Map<string, Agent>()
+  const dialogs = new Map<string, Dialog>()
+  /** Names by the id `workspace.list` gives; a card carries the terminal's own id, `<repo>::<path>`. */
+  const workspaces = new Map<string, string>()
+  const byPath = new Map<string, string>()
+  const titles = new Map<string, string>()
+  /** When a card's terminal was first seen missing. */
+  const missing = new Map<string, number>()
+  const listId = (card: Card) => byPath.get(card.workspaceId.split('::')[1] ?? '') ?? null
+
+  const file = (id: string) => join(DIR, `${id}.qcard.json`)
+  const save = (card: Card) => writeFile(file(card.id), `${JSON.stringify(card, null, 2)}\n`)
+  const where = (workspaceId: string | null) => (workspaceId && workspaces.get(workspaceId)) || 'unknown workspace'
+  const agentName = (terminalId: string) => agents.get(terminalId)?.title || titles.get(terminalId) || 'agent'
+
+  async function loadWorkspaces(): Promise<void> {
+    const { workspaces: list } = await orca.host.call('workspace.list', { includeStatus: true })
+    for (const w of list) {
+      workspaces.set(w.id, w.project ? `${w.project} / ${w.name}` : w.name)
+      byPath.set(w.path, w.id)
+      if (!w.status?.terminalCount) continue
+      const found = await orca.host.call('agents.list', { workspaceId: w.id }).catch(() => ({ agents: [] }))
+      for (const a of found.agents) {
+        if (a.terminalId && !agents.has(a.terminalId))
+          agents.set(a.terminalId, { state: a.state, title: a.title ?? a.agent ?? 'agent', workspaceId: w.id, since: a.stateStartedAt })
+      }
+    }
+  }
+
+  function inbox(): Inbox {
+    const rows: CardRow[] = [...cards.values()].map((c) => ({ ...c, where: where(listId(c)), agent: agentName(c.terminalId) }))
+    const live = rows.filter((c) => c.state === 'open' || c.state === 'sent')
+    const asked = new Set(live.map((c) => c.terminalId))
+    const dialogRows: DialogRow[] = [...dialogs].map(([terminalId, d]) => ({
+      terminalId, where: where(agents.get(terminalId)?.workspaceId ?? null), agent: agentName(terminalId), since: d.since, questions: d.questions
+    }))
+    const waiting: WaitingRow[] = [...agents]
+      .filter(([id, a]) => a.state !== 'working' && !asked.has(id) && !dialogs.has(id))
+      .map(([terminalId, a]) => ({ terminalId, where: where(a.workspaceId), agent: a.title, since: a.since, needsYou: a.state !== 'done' }))
+      .sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || a.since - b.since)
+    return {
+      open: live.sort((a, b) => a.createdAt - b.createdAt),
+      history: rows.filter((c) => c.state === 'answered' || c.state === 'closed')
+        .sort((a, b) => (b.closedAt ?? b.answer?.sentAt ?? 0) - (a.closedAt ?? a.answer?.sentAt ?? 0)).slice(0, HISTORY),
+      dialogs: dialogRows,
+      waiting
+    }
+  }
+
+  function publish(): void {
+    const now = inbox()
+    orca.panels.post('inbox.changed', now)
+    const count = now.open.filter((c) => c.state === 'open').length + now.dialogs.length
+    void orca.host.call('statusBar.update', {
+      id: 'inbox', text: `Questions: ${count}`, tone: count ? 'warning' : 'neutral',
+      tooltip: count ? `${count} question(s) waiting for you` : 'No questions waiting'
+    }).catch(() => {})
+  }
+
+  async function scan(): Promise<void> {
+    await mkdir(DIR, { recursive: true })
+    for (const name of await readdir(DIR)) {
+      if (!name.endsWith('.qcard.json')) continue
+      try {
+        const card = JSON.parse(await readFile(join(DIR, name), 'utf8')) as Card
+        cards.set(card.id, card)
+        if (card.state === 'open' && !card.notified) {
+          card.notified = true
+          await save(card)
+          if (!listId(card)) await loadWorkspaces().catch(() => {})
+          void orca.host.call('notifications.show', { title: `Question from ${where(listId(card))}`, body: card.summary }).catch(() => {})
+        }
+      } catch {
+        // A card still being written: the next change event reads it again.
+      }
+    }
+    publish()
+  }
+
+  function answerLine(card: Card): string {
+    const answer = card.answer!
+    const parts = card.questions.map((q, i) => {
+      const choice = answer.choices[i]
+      const picked = choice == null ? 'see note' : `${'abcd'[choice]} (${q.options[choice].label})`
+      return `Q${i + 1} = ${picked}.`
+    })
+    return `Answer to card ${card.id}: ${parts.join(' ')}${answer.note ? ` Note: ${answer.note}` : ''}`
+  }
+
+  async function close(card: Card, reason: string): Promise<void> {
+    card.state = 'closed'
+    card.closedReason = reason
+    card.closedAt = Date.now()
+    await save(card)
+  }
+
+  async function deliver(card: Card): Promise<void> {
+    // Newlines would submit the line early; the agent gets one line.
+    const text = answerLine(card).replace(/\s*\n\s*/g, ' ')
+    // The host's terminal.sendText only reaches the focused worktree; the CLI reaches any terminal.
+    const accepted = await new Promise<boolean>((resolve) =>
+      execFile(ORCA, ['terminal', 'send', '--terminal', card.terminalId, '--text', text, '--enter', '--json'], (error, stdout) => {
+        if (error) orca.log(`send to ${card.terminalId} failed: ${error.message} ${stdout}`)
+        resolve(!error)
+      })
+    )
+    if (accepted) {
+      card.state = 'answered'
+      card.answer!.deliveredAt = Date.now()
+      await save(card)
+    } else await close(card, 'The answer could not be delivered: the terminal is gone.')
+  }
+
+  /** Closes cards whose terminal no longer exists. */
+  async function sweep(): Promise<void> {
+    const live = [...cards.values()].filter((c) => c.state === 'open' || c.state === 'sent')
+    for (const workspaceId of new Set(live.map(listId))) {
+      if (!workspaceId) continue
+      const listed = await orca.host.call('terminal.list', { workspaceId }).catch(() => null)
+      if (!listed || listed.truncated) continue
+      for (const t of listed.terminals) if (t.title) titles.set(t.id, t.title)
+      const ids = new Set(listed.terminals.map((t) => t.id))
+      for (const card of live) {
+        if (listId(card) !== workspaceId) continue
+        if (ids.has(card.terminalId)) missing.delete(card.id)
+        else if (!missing.has(card.id)) missing.set(card.id, Date.now())
+        // While Orca restarts its terminal list is briefly incomplete: one absence proves nothing.
+        else if (Date.now() - missing.get(card.id)! > GONE_MS) {
+          agents.delete(card.terminalId)
+          await close(card, "The agent's terminal was closed.")
+        }
+      }
+    }
+  }
+
+  orca.events.on('agent.status.changed', async (e) => {
+    if (!e.terminalId) return
+    const before = agents.get(e.terminalId)
+    agents.set(e.terminalId, {
+      state: e.state, title: e.title ?? before?.title ?? 'agent', workspaceId: e.workspaceListId ?? before?.workspaceId ?? null,
+      since: before?.state === e.state ? before.since : e.receivedAt
+    })
+    if (e.state === 'working' || e.state === 'done') dialogs.delete(e.terminalId)
+    for (const card of cards.values()) {
+      if (card.terminalId !== e.terminalId) continue
+      if (card.state === 'sent' && e.state !== 'working') await deliver(card)
+      else if (card.state === 'open' && e.state !== 'working' && !card.seenIdle) {
+        card.seenIdle = true
+        await save(card)
+      } else if (card.state === 'open' && e.state === 'working' && card.seenIdle && !card.resumed) {
+        // You typed something in its terminal: maybe the answer, maybe not. You decide.
+        card.resumed = true
+        await save(card)
+      }
+    }
+    publish()
+  })
+
+  // Claude's own question dialog: shown in the list, answered in the terminal.
+  orca.hooks.on('agent.tool.before', (e) => {
+    if (e.tool !== 'AskUserQuestion' || !e.terminalId) return
+    const input = e.input as { questions?: { question?: string; options?: { label?: string }[] }[] }
+    dialogs.set(e.terminalId, {
+      callId: e.callId, since: Date.now(),
+      questions: (input.questions ?? []).map((q) => ({ question: q.question ?? '', options: (q.options ?? []).map((o) => o.label ?? '') }))
+    })
+    publish()
+  })
+  orca.hooks.on('agent.tool.after', (e) => {
+    if (e.tool !== 'AskUserQuestion' || !e.terminalId) return
+    dialogs.delete(e.terminalId)
+    publish()
+  })
+
+  orca.panels.handle('inbox.get', async () => {
+    await sweep()
+    return inbox()
+  })
+
+  orca.panels.handle('card.send', async ({ id, choices, note }) => {
+    const card = cards.get(id)
+    if (!card || card.state !== 'open') throw new Error('This card is no longer open.')
+    if (card.questions.some((_, i) => choices[i] == null) && !note.trim()) throw new Error('Pick an answer for every question, or write a note.')
+    card.answer = { choices, note: note.trim(), sentAt: Date.now() }
+    card.state = 'sent'
+    await save(card)
+    let state = agents.get(card.terminalId)?.state
+    if (!state) {
+      const workspaceId = listId(card)
+      const found = workspaceId ? await orca.host.call('agents.list', { workspaceId }).catch(() => ({ agents: [] })) : { agents: [] }
+      state = found.agents.find((a) => a.terminalId === card.terminalId)?.state
+    }
+    // A busy agent gets the answer when it stops (agent.status.changed).
+    if (state !== 'working') await deliver(card)
+    publish()
+    return { state: card.state }
+  })
+
+  orca.panels.handle('card.dismiss', async ({ id }) => {
+    const card = cards.get(id)
+    if (card?.state === 'open') await close(card, 'Dismissed: answered in the terminal.')
+    publish()
+    return { ok: true as const }
+  })
+
+  orca.panels.handle('card.open', async ({ id }) => {
+    const card = cards.get(id)
+    if (!card) throw new Error('No such card.')
+    // editor.open takes a path inside a workspace, so the cards folder is one (see README, Install).
+    const { workspaces: list } = await orca.host.call('workspace.list')
+    const folder = list.find((w) => w.path === DIR)
+    if (!folder) throw new Error(`Add the cards folder to Orca once: orca repo add ${DIR}`)
+    await orca.host.call('editor.open', { workspaceId: folder.id, path: `${id}.qcard.json` })
+    return { ok: true as const }
+  })
+
+  orca.panels.handle('terminal.focus', async ({ terminalId }) => {
+    await orca.host.call('terminal.focus', { terminalId })
+    return { ok: true as const }
+  })
+
+  orca.panels.handle('media.read', async ({ path, offset }) => {
+    if (![...cards.values()].some((c) => c.media.includes(path))) throw new Error('No card lists this file.')
+    const handle = await open(path, 'r')
+    try {
+      const { size } = await handle.stat()
+      const buffer = Buffer.alloc(Math.min(CHUNK, Math.max(0, size - offset)))
+      await handle.read(buffer, 0, buffer.length, offset)
+      return { base64: buffer.toString('base64'), size }
+    } finally {
+      await handle.close()
+    }
+  })
+
+  let timer: ReturnType<typeof setTimeout> | undefined
+  void (async () => {
+    await mkdir(DIR, { recursive: true })
+    await loadWorkspaces().catch((e) => orca.log(`workspace list failed: ${e}`))
+    await scan()
+    watch(DIR, () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => void scan(), 200)
+    })
+  })()
+}

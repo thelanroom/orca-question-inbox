@@ -272,6 +272,8 @@ export function startLocal(orca: OrcaWorkerApi, options: LocalOptions): Local {
 
   async function refresh(): Promise<void> {
     await ready
+    // The first read can fail while Orca is still approving the plugin: without this, every card stays "unknown workspace".
+    if (!workspaces.size) await loadWorkspaces().catch((e) => orca.log(`workspace list failed: ${e}`))
     await scan()
     await sweep()
   }

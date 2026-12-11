@@ -310,6 +310,18 @@ test('an open card counts as waiting long after thirty minutes', async () => {
   assert.deepEqual((await inbox()).open.map((c) => c.overdue), [true, false], 'a sent card is waiting on the agent, not on you')
 })
 
+test('a workspace list that fails at start is read again, so cards do not stay in an unknown workspace', async () => {
+  let failing = true
+  worker = await mountIt({}, { 'workspace.list': () => {
+    if (failing) throw hostError('not_permitted', 'plugin is not enabled with current consent')
+    return { workspaces: [{ ...WORKSPACE, status: { state: 'active', unread: false, terminalCount: 0, lastActivityAt: null } }], truncated: false }
+  } })
+  write(card('1', { notified: true }))
+  assert.equal((await inbox()).open[0].where, 'unknown workspace')
+  failing = false
+  assert.equal((await inbox()).open[0].where, 'game / fix-login')
+})
+
 test('a card from a folder workspace, which names no path, is matched by the folder it was filed from', async () => {
   await start()
   write(card('1', { workspaceId: 'folder:abc', cwd: '/repo/fix-login' }))

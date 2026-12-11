@@ -1,6 +1,6 @@
 // The card command: what it refuses, and the file it writes.
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
@@ -94,5 +94,22 @@ test('a refused card writes nothing and exits 1; outside Orca the command exits 
     assert.match(result.stderr, /Not in an Orca terminal/)
   } finally {
     outside.done()
+  }
+})
+
+test('the skill folder files a card when it is run through a link to it', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ask-owner-link-'))
+  try {
+    const link = join(root, 'ask-owner')
+    // A junction on Windows, which needs no extra rights; the type is ignored elsewhere.
+    symlinkSync(join(import.meta.dirname, '..', 'skill', 'ask-owner'), link, 'junction')
+    const result = spawnSync(process.execPath, [join(link, 'ask-owner.mjs')], {
+      encoding: 'utf8', input: JSON.stringify(good()),
+      env: { PATH: process.env.PATH ?? '', QUESTION_INBOX_DIR: join(root, 'cards'), ...ORCA_ENV }
+    })
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /Card 1 filed/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
   }
 })

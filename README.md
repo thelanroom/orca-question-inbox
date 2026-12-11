@@ -62,7 +62,11 @@ list and its cards leave the list until it answers again.
 1. `orca plugin dev load ~/Amanotes/orca-question-inbox` and approve what it prints.
 2. `orca repo add ~/.orca-question-inbox/cards` once: the Details button opens a card through
    that folder.
-3. Link `skill/ask-owner` into your agent's skills folder.
+3. Link `skill/ask-owner` into your agent's skills folder. Link it, do not copy it: its
+   `ask-owner.mjs` finds the command through the link.
+   - macOS and Linux: `ln -s "$PWD/skill/ask-owner" ~/.claude/skills/ask-owner`
+   - Windows (PowerShell, no admin needed):
+     `New-Item -ItemType Junction -Path "$HOME\.claude\skills\ask-owner" -Target "$PWD\skill\ask-owner"`
 
 ## Tests
 

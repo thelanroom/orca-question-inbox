@@ -43,7 +43,7 @@ export function validate(card) {
   return errors
 }
 
-function main() {
+export function main() {
   const terminalId = process.env.ORCA_TERMINAL_HANDLE
   const workspaceId = process.env.ORCA_WORKSPACE_ID
   if (!terminalId || !workspaceId) {

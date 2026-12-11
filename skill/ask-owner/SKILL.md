@@ -35,7 +35,7 @@ dialog. The owner reads all cards in one list, so the card must stand on its own
    - Add `media` (png, jpg, webp, gif, mp4, mov, webm) when a picture or recording is what the
      owner has to judge, such as a before and after.
 
-2. Run `node ~/Amanotes/orca-question-inbox/bin/ask-owner.mjs <file>`. If it refuses the card,
+2. Run `node "${CLAUDE_SKILL_DIR}/ask-owner.mjs" <file>` (the script beside this file). If it refuses the card,
    fix what it lists and run it again.
 3. End your turn. Do not repeat the question in the terminal and do not continue the blocked work.
 4. The answer arrives as a message starting `Answer to card <id>:`, with one choice per question

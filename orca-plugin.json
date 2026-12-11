@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "question-inbox",
   "name": "Question Inbox",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Collects the questions working agents have for you, in one list.",
   "engines": {
     "orca": ">=1.4.248"

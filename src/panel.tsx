@@ -1,7 +1,7 @@
 // The sidebar list: open cards with their answers, dialog questions, stopped agents, history.
 import {
-  atom, Badge, Button, Callout, Card, Code, Collapsible, EmptyState, plugin, RadioGroup, read, RelativeTime,
-  Row, set, shell, Stack, Tab, Tabs, Text, Textarea, update, type PanelContext
+  atom, Badge, Button, Callout, Card, Code, Collapsible, EmptyState, Input, plugin, RadioGroup, read, RelativeTime,
+  Row, Select, set, shell, Stack, Tab, Tabs, Text, Textarea, update, type PanelContext
 } from 'orca'
 import type { CardRow, Inbox } from './protocol'
 
@@ -14,6 +14,39 @@ const errors = atom<Record<string, string>>({})
 const failure = atom('')
 /** The one open card: null until you pick (a lone card then opens itself); '' once you close all. */
 const expanded = atom<string | null>(null)
+
+/** Filters: ALL means no filter (a Select refuses an empty value). They narrow what is drawn, never what the tab title counts. */
+const ALL = 'all'
+const byProject = atom(ALL)
+const byStatus = atom<typeof ALL | 'new' | 'overdue' | 'flagged' | 'sent'>(ALL)
+const search = atom('')
+
+const STATUS = {
+  new: { label: 'New', test: (c: CardRow) => c.unread },
+  overdue: { label: 'Waiting long', test: (c: CardRow) => c.overdue },
+  flagged: { label: 'Maybe answered', test: (c: CardRow) => c.state === 'open' && !!c.resumed },
+  sent: { label: 'Sent, not delivered', test: (c: CardRow) => c.state === 'sent' }
+}
+const inProject = (row: { project: string }) => read(byProject) === ALL || row.project === read(byProject)
+const found = (...texts: string[]) => texts.join('\n').toLowerCase().includes(read(search).trim().toLowerCase())
+const shows = (card: CardRow) =>
+  inProject(card) && (read(byStatus) === ALL || STATUS[read(byStatus) as keyof typeof STATUS].test(card)) &&
+  found(card.summary, card.agent, card.where, ...card.questions.map((q) => q.question))
+const clear = () => {
+  set(byProject, ALL)
+  set(byStatus, ALL)
+  set(search, '')
+}
+/** Opening a card is what makes it no longer new. */
+const expand = (card: CardRow | undefined, open: boolean) => {
+  set(expanded, open && card ? card.id : '')
+  if (open && card?.unread) void plugin.request('card.seen', { id: card.id })
+}
+const accept = (now: Inbox) => {
+  set(inbox, now)
+  // A lone card opens itself, so it is seen as soon as it is drawn.
+  if (now.open.length === 1 && now.open[0].unread && read(expanded) === null) void plugin.request('card.seen', { id: now.open[0].id })
+}
 
 const LETTERS = 'abcd'
 const draftOf = (card: CardRow): Draft => read(drafts)[card.id] ?? { choices: card.questions.map(() => null), note: '' }
@@ -40,14 +73,14 @@ const details = (id: string) => {
 const load = () =>
   plugin.request('inbox.get').then(
     (now) => {
-      set(inbox, now)
+      accept(now)
       set(failure, '')
     },
     (e) => set(failure, e instanceof Error ? e.message : String(e))
   )
 
 export function setup(ctx: PanelContext): void {
-  ctx.subscriptions.push(plugin.on('inbox.changed', (now) => set(inbox, now)))
+  ctx.subscriptions.push(plugin.on('inbox.changed', accept))
   void load()
 }
 
@@ -61,18 +94,24 @@ function Who({ row, at }: { row: { where: string; agent: string }; at: number })
 
 /** A row per card so many fit on a screen; only the open one draws its questions. */
 function OpenCard({ card, open }: { card: CardRow; open: boolean }) {
-  const sent = card.state === 'sent'
   const count = card.questions.length
-  const state = sent ? ' · sent, waiting to deliver' : card.resumed ? ' · agent has worked since asking' : ''
   return (
-    <Collapsible
-      title={card.summary}
-      description={`${card.where} · ${card.agent} · ${count} question${count > 1 ? 's' : ''}${state}`}
-      open={open}
-      onChange={(now) => set(expanded, now ? card.id : '')}
-    >
-      {open ? <OpenCardBody card={card} /> : null}
-    </Collapsible>
+    <Stack gap="xs">
+      <Row gap="xs" wrap>
+        <Badge>{card.project}</Badge>
+        {card.unread ? <Badge tone="accent">New</Badge> : null}
+        {card.overdue ? <Badge tone="danger">Waiting long</Badge> : null}
+        {card.state === 'sent' ? <Badge tone="warning">Sent, not delivered</Badge> : card.resumed ? <Badge tone="warning">Maybe answered</Badge> : null}
+      </Row>
+      <Collapsible
+        title={card.summary}
+        description={`${card.where} · ${card.agent} · ${count} question${count > 1 ? 's' : ''}`}
+        open={open}
+        onChange={(now) => expand(card, now)}
+      >
+        {open ? <OpenCardBody card={card} /> : null}
+      </Collapsible>
+    </Stack>
   )
 }
 
@@ -117,12 +156,15 @@ function OpenCardBody({ card }: { card: CardRow }) {
 }
 
 function History({ cards }: { cards: CardRow[] }) {
-  if (!cards.length) return <EmptyState title="No answered questions yet" icon="check" />
+  if (!cards.length) return <EmptyState title="No answered questions here" icon="check" />
   return (
     <Stack gap="sm">
       {cards.map((card) => (
         <Card>
           <Stack gap="xs">
+            <Row gap="xs" wrap>
+              <Badge>{card.project}</Badge>
+            </Row>
             <Who row={card} at={card.closedAt ?? card.answer?.sentAt ?? card.createdAt} />
             <Text>{card.summary}</Text>
             {card.state === 'closed' ? <Text muted size="sm">{card.closedReason}</Text> : null}
@@ -161,13 +203,40 @@ export default function Panel() {
   const picked = read(expanded)
   // Several cards start closed so the whole list fits on a screen; a lone card opens itself.
   const openId = now.open.some((c) => c.id === picked) ? picked : picked === null && now.open.length === 1 ? now.open[0].id : ''
+  const filtering = read(byProject) !== ALL || read(byStatus) !== ALL || !!read(search).trim()
+  const cards = now.open.filter(shows)
+  // A status or a search is about cards; dialog questions and stopped agents only follow the project.
+  const cardsOnly = read(byStatus) !== ALL || !!read(search).trim()
+  const dialogs = cardsOnly ? [] : now.dialogs.filter(inProject)
+  const waiting = cardsOnly ? [] : now.waiting.filter(inProject)
+  const history = now.history.filter((c) => inProject(c) && found(c.summary, c.agent, c.where))
+  const projects = [...new Set([...now.open, ...now.history, ...now.dialogs, ...now.waiting].map((r) => r.project))].sort()
+  const inScope = now.open.filter(inProject)
+  const filters = (
+    <Stack gap="xs">
+      <Row gap="xs" wrap>
+        <Select label="Project" labelHidden value={read(byProject)} onChange={(v) => set(byProject, v)}
+          options={[{ value: ALL, label: 'All projects' }, ...projects.map((p) => ({ value: p, label: `${p} (${now.open.filter((c) => c.project === p).length})` }))]} />
+        <Select label="Status" labelHidden value={read(byStatus)} onChange={(v) => set(byStatus, v as keyof typeof STATUS | typeof ALL)}
+          options={[{ value: ALL, label: 'Any status' }, ...Object.entries(STATUS).map(([value, s]) => ({ value, label: `${s.label} (${inScope.filter(s.test).length})` }))]} />
+      </Row>
+      <Input label="Search" labelHidden type="search" placeholder="Search questions" value={read(search)} onChange={(v) => set(search, v)} />
+      {filtering ? (
+        <Row gap="xs" align="center">
+          <Text muted size="xs">Showing {cards.length} of {now.open.length} open cards</Text>
+          <Button variant="ghost" size="sm" icon="close" onPress={clear}>Clear filters</Button>
+        </Row>
+      ) : null}
+    </Stack>
+  )
   return (
     <Tabs label="Questions" defaultValue="open">
       <Tab value="open" label={`Open (${now.open.length + now.dialogs.length})`}>
         <Stack gap="md">
-          {nothing ? <EmptyState title="No questions waiting" icon="check" /> : null}
-          {now.open.map((card) => <OpenCard card={card} open={card.id === openId} />)}
-          {now.dialogs.map((row) => (
+          {nothing ? <EmptyState title="No questions waiting" icon="check" /> : filters}
+          {!nothing && filtering && !cards.length && !dialogs.length ? <EmptyState title="No cards match these filters" icon="filter" /> : null}
+          {cards.map((card) => <OpenCard card={card} open={card.id === openId} />)}
+          {dialogs.map((row) => (
             <Card>
               <Stack gap="xs">
                 <Who row={row} at={row.since} />
@@ -186,10 +255,10 @@ export default function Panel() {
               </Stack>
             </Card>
           ))}
-          {now.waiting.length ? (
-            <Collapsible title={`Stopped, no question filed (${now.waiting.length})`} defaultOpen={nothing}>
+          {waiting.length ? (
+            <Collapsible title={`Stopped, no question filed (${waiting.length})`} defaultOpen={nothing}>
               <Stack gap="xs">
-                {now.waiting.map((row) => (
+                {waiting.map((row) => (
                   <Row justify="between" align="center">
                     <Text muted size="sm" truncate>
                       {row.needsYou ? 'Needs you' : 'Stopped'} · {row.where} · {row.agent} · <RelativeTime at={row.since} />
@@ -203,7 +272,10 @@ export default function Panel() {
         </Stack>
       </Tab>
       <Tab value="history" label="History">
-        <History cards={now.history} />
+        <Stack gap="md">
+          {now.history.length ? filters : null}
+          <History cards={history} />
+        </Stack>
       </Tab>
       <Tab value="remote" label="Remote">
         {now.remote ? (

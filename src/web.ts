@@ -12,6 +12,7 @@ export type WebApi = {
   inbox(): Promise<Inbox>
   send(input: { id: string; choices: (number | null)[]; note: string }): Promise<unknown>
   dismiss(id: string): Promise<unknown>
+  seen(id: string): Promise<unknown>
   /** The file a card lists at this position, or null. */
   media(cardId: string, index: number): string | null
 }
@@ -81,6 +82,7 @@ export function startWeb(options: { host: string; port: number; token: string; a
       } else if (route === 'GET api/inbox') json(res, 200, await options.api.inbox())
       else if (route === 'POST api/send') json(res, 200, await options.api.send(await body(req)))
       else if (route === 'POST api/dismiss') json(res, 200, await options.api.dismiss((await body(req)).id))
+      else if (route === 'POST api/seen') json(res, 200, await options.api.seen((await body(req)).id))
       else if (route === 'GET media') {
         const path = options.api.media(url.searchParams.get('card') ?? '', Number(url.searchParams.get('i')))
         if (path) await sendFile(req, res, path)

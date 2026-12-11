@@ -265,6 +265,46 @@ test('Details opens the card file in a tab and shows the workspace that holds it
   assert.deepEqual(worker.host.callsOf('workspace.open'), [{ workspaceId: 'folder-1' }])
 })
 
+test('a card carries its project, and keeps it after its workspace is removed', async () => {
+  await start()
+  write(card('1'))
+  assert.equal((await inbox()).open[0].project, 'game')
+  assert.equal(stored('1').project, 'game')
+  await worker.deactivate()
+  // A later run of the plugin: the workspace is gone, the card is history.
+  write({ ...stored('1'), state: 'answered', workspaceId: 'repo-1::/repo/removed', answer: { choices: [0, 0], note: '', sentAt: 5 } })
+  await start()
+  const row = (await inbox()).history[0]
+  assert.equal(row.project, 'game')
+  assert.equal(row.where, 'unknown workspace')
+})
+
+test('a card is new until it is opened in a list, and only an open card can be new', async () => {
+  await start()
+  write(card('1'))
+  write(card('2', { state: 'answered', answer: { choices: [0, 0], note: '', sentAt: 5 } }))
+  assert.equal((await inbox()).open[0].unread, true)
+  await worker.request('card.seen', { id: '1' })
+  await worker.request('card.seen', { id: '2' })
+  const now = await inbox()
+  assert.equal(now.open[0].unread, false)
+  assert.ok(stored('1').seenAt)
+  assert.equal(now.history[0].unread, false)
+  assert.equal(stored('2').seenAt, undefined)
+})
+
+test('an open card counts as waiting long after thirty minutes', async () => {
+  await start()
+  const filed = realNow()
+  write(card('1', { createdAt: filed }))
+  write(card('2', { createdAt: filed, state: 'sent', answer: { choices: [0, 0], note: '', sentAt: filed } }))
+  let now = filed + 29 * 60_000
+  Date.now = () => now
+  assert.deepEqual((await inbox()).open.map((c) => c.overdue), [false, false])
+  now = filed + 31 * 60_000
+  assert.deepEqual((await inbox()).open.map((c) => c.overdue), [true, false], 'a sent card is waiting on the agent, not on you')
+})
+
 // The web page for another computer: the same worker, reached over HTTP.
 async function web(): Promise<string> {
   const url = (await inbox()).remoteUrl
@@ -297,6 +337,8 @@ test('a card answered from the web page is typed into the terminal like one answ
   assert.equal(refused.status, 400)
   assert.match(((await refused.json()) as { error: string }).error, /Pick an answer/)
   assert.equal((await post({ id: '1', choices: [0, 7], note: '' })).status, 400, 'an option the card does not have')
+  assert.equal((await fetch(`${url}api/seen`, { method: 'POST', body: JSON.stringify({ id: '1' }) })).status, 200)
+  assert.ok(stored('1').seenAt)
   assert.equal((await post({ id: '1', choices: 'a', note: 5 })).status, 400)
   assert.deepEqual(sent(), [])
   const ok = await post({ id: '1', choices: [1, 0], note: 'from the PC' })
@@ -351,6 +393,9 @@ test('a second computer lists the first one\'s cards and its answer is typed int
   assert.deepEqual(await far.request('card.send', { id: '1', choices: [0, 1], note: 'from the PC panel' }), { state: 'answered' })
   assert.deepEqual(sent(), [`terminal send --terminal ${TERM} --text Answer to card 1: Q1 = a (Merge now). Q2 = b (No). Note: from the PC panel --enter --json`])
   assert.deepEqual(((await far.request('inbox.get')) as Inbox).open.map((c) => c.id), ['2'])
+  assert.equal(((await far.request('inbox.get')) as Inbox).open[0].unread, true)
+  await far.request('card.seen', { id: '2' })
+  assert.ok(stored('2').seenAt, 'opened on the second computer, no longer new on the first')
   await assert.rejects(far.request('card.open', { id: '2' }), /Not available from this computer/)
 })
 

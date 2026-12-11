@@ -9,7 +9,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { Backend } from './backend'
-import type { Card, CardRow, DialogRow, Inbox, WaitingRow } from './protocol'
+import { OVERDUE_MS, type Card, type CardRow, type DialogRow, type Inbox, type WaitingRow } from './protocol'
 import { startWeb, tailscaleAddress } from './web'
 
 // Answers are JSON capped at 1 MiB; 512 KiB of bytes is ~683 KiB of base64.
@@ -32,7 +32,7 @@ export function startLocal(orca: OrcaWorkerApi): Backend {
   const agents = new Map<string, Agent>()
   const dialogs = new Map<string, Dialog>()
   /** Names by the id `workspace.list` gives; a card carries the terminal's own id, `<repo>::<path>`. */
-  const workspaces = new Map<string, string>()
+  const workspaces = new Map<string, { project: string; name: string }>()
   const byPath = new Map<string, string>()
   const titles = new Map<string, string>()
   let remoteUrl: string | undefined
@@ -42,13 +42,18 @@ export function startLocal(orca: OrcaWorkerApi): Backend {
 
   const file = (id: string) => join(DIR, `${id}.qcard.json`)
   const save = (card: Card) => writeFile(file(card.id), `${JSON.stringify(card, null, 2)}\n`)
-  const where = (workspaceId: string | null) => (workspaceId && workspaces.get(workspaceId)) || 'unknown workspace'
+  const UNKNOWN = 'unknown project'
+  const where = (workspaceId: string | null) => {
+    const w = workspaceId ? workspaces.get(workspaceId) : undefined
+    return !w ? 'unknown workspace' : w.project === w.name ? w.name : `${w.project} / ${w.name}`
+  }
+  const projectOf = (workspaceId: string | null) => (workspaceId && workspaces.get(workspaceId)?.project) || UNKNOWN
   const agentName = (terminalId: string) => agents.get(terminalId)?.title || titles.get(terminalId) || 'agent'
 
   async function loadWorkspaces(): Promise<void> {
     const { workspaces: list } = await orca.host.call('workspace.list', { includeStatus: true })
     for (const w of list) {
-      workspaces.set(w.id, w.project ? `${w.project} / ${w.name}` : w.name)
+      workspaces.set(w.id, { project: w.project || w.name, name: w.name })
       byPath.set(w.path, w.id)
       if (!w.status?.terminalCount) continue
       const found = await orca.host.call('agents.list', { workspaceId: w.id }).catch(() => ({ agents: [] }))
@@ -60,15 +65,22 @@ export function startLocal(orca: OrcaWorkerApi): Backend {
   }
 
   function inbox(): Inbox {
-    const rows: CardRow[] = [...cards.values()].map((c) => ({ ...c, where: where(listId(c)), agent: agentName(c.terminalId) }))
+    const now = Date.now()
+    const rows: CardRow[] = [...cards.values()].map((c) => ({
+      ...c, where: where(listId(c)), agent: agentName(c.terminalId),
+      // A workspace removed since keeps the project the card was filed under.
+      project: listId(c) ? projectOf(listId(c)) : c.project ?? UNKNOWN,
+      unread: c.state === 'open' && !c.seenAt,
+      overdue: c.state === 'open' && now - c.createdAt > OVERDUE_MS
+    }))
     const live = rows.filter((c) => c.state === 'open' || c.state === 'sent')
     const asked = new Set(live.map((c) => c.terminalId))
     const dialogRows: DialogRow[] = [...dialogs].map(([terminalId, d]) => ({
-      terminalId, where: where(agents.get(terminalId)?.workspaceId ?? null), agent: agentName(terminalId), since: d.since, questions: d.questions
+      terminalId, where: where(agents.get(terminalId)?.workspaceId ?? null), project: projectOf(agents.get(terminalId)?.workspaceId ?? null), agent: agentName(terminalId), since: d.since, questions: d.questions
     }))
     const waiting: WaitingRow[] = [...agents]
       .filter(([id, a]) => a.state !== 'working' && !asked.has(id) && !dialogs.has(id))
-      .map(([terminalId, a]) => ({ terminalId, where: where(a.workspaceId), agent: a.title, since: a.since, needsYou: a.state !== 'done' }))
+      .map(([terminalId, a]) => ({ terminalId, where: where(a.workspaceId), project: projectOf(a.workspaceId), agent: a.title, since: a.since, needsYou: a.state !== 'done' }))
       .sort((a, b) => Number(b.needsYou) - Number(a.needsYou) || a.since - b.since)
     return {
       open: live.sort((a, b) => a.createdAt - b.createdAt),
@@ -99,8 +111,9 @@ export function startLocal(orca: OrcaWorkerApi): Backend {
         cards.set(card.id, card)
         if (card.state === 'open' && !card.notified) {
           card.notified = true
-          await save(card)
           if (!listId(card)) await loadWorkspaces().catch(() => {})
+          if (listId(card)) card.project = projectOf(listId(card))
+          await save(card)
           void orca.host.call('notifications.show', { title: `Question from ${where(listId(card))}`, body: card.summary }).catch(() => {})
         }
       } catch {
@@ -244,6 +257,16 @@ export function startLocal(orca: OrcaWorkerApi): Backend {
     return { ok: true }
   }
 
+  async function seen(id: string): Promise<{ ok: true }> {
+    const card = cards.get(id)
+    if (card?.state === 'open' && !card.seenAt) {
+      card.seenAt = Date.now()
+      await save(card)
+      publish()
+    }
+    return { ok: true }
+  }
+
   /** The page for a browser on another computer: on the Tailscale address only, behind a secret link. */
   async function serveWeb(): Promise<() => void> {
     const configFile = join(DIR, '..', 'web.json')
@@ -259,7 +282,7 @@ export function startLocal(orca: OrcaWorkerApi): Backend {
     }
     const web = await startWeb({
       host, port: Number(process.env.QUESTION_INBOX_WEB_PORT ?? config.port), token: config.token,
-      api: { inbox: getInbox, send, dismiss: dismiss, media: (cardId, index) => cards.get(cardId)?.media[index] ?? null }
+      api: { inbox: getInbox, send, dismiss, seen, media: (cardId, index) => cards.get(cardId)?.media[index] ?? null }
     })
     remoteUrl = `http://${host}:${web.port}/${config.token}/`
     return web.close
@@ -307,6 +330,8 @@ export function startLocal(orca: OrcaWorkerApi): Backend {
     await scan()
     // Deactivated while starting: a watcher opened now would never be closed.
     if (stopped) return
+    // "Waiting long" is a matter of time, not of an event: tell the lists once a minute.
+    const minute = setInterval(publish, 60_000)
     const watcher = watch(DIR, () => {
       clearTimeout(timer)
       timer = setTimeout(() => void scan(), 200)
@@ -317,6 +342,7 @@ export function startLocal(orca: OrcaWorkerApi): Backend {
     })
     stop = () => {
       clearTimeout(timer)
+      clearInterval(minute)
       watcher.close()
       closeWeb()
     }
@@ -324,7 +350,7 @@ export function startLocal(orca: OrcaWorkerApi): Backend {
   })()
 
   return {
-    handlers: { 'inbox.get': getInbox, 'card.send': send, 'card.dismiss': ({ id }) => dismiss(id), 'card.open': open_, 'terminal.focus': focus, 'media.read': mediaRead },
+    handlers: { 'inbox.get': getInbox, 'card.send': send, 'card.dismiss': ({ id }) => dismiss(id), 'card.seen': ({ id }) => seen(id), 'card.open': open_, 'terminal.focus': focus, 'media.read': mediaRead },
     onStatus, toolBefore, toolAfter,
     stop: () => stop()
   }

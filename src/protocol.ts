@@ -17,6 +17,10 @@ export type Card = {
   questions: Question[]
   media: string[]
   notified?: boolean
+  /** The project (repository) the asking workspace belongs to, kept so history still shows it. */
+  project?: string
+  /** When you first opened the card in a list: until then it is new. */
+  seenAt?: number
   /** The agent was seen stopped after filing, so a later "working" means it got an answer. */
   seenIdle?: boolean
   /** The agent worked again before an answer was sent from the list: it may have its answer. */
@@ -27,17 +31,28 @@ export type Card = {
 }
 
 /** A card with the names the list shows. */
-export type CardRow = Card & { where: string; agent: string }
+export type CardRow = Card & {
+  where: string
+  agent: string
+  project: string
+  /** Open and never opened by you. */
+  unread: boolean
+  /** Open and waiting longer than OVERDUE_MS. */
+  overdue: boolean
+}
+/** How long an open card may wait before it counts as waiting long. */
+export const OVERDUE_MS = 30 * 60_000
 /** A question an agent asked through Claude's own dialog: answered in the terminal. */
 export type DialogRow = {
   terminalId: string
   where: string
+  project: string
   agent: string
   since: number
   questions: { question: string; options: string[] }[]
 }
 /** An agent that stopped without filing a card. */
-export type WaitingRow = { terminalId: string; where: string; agent: string; since: number; needsYou: boolean }
+export type WaitingRow = { terminalId: string; where: string; project: string; agent: string; since: number; needsYou: boolean }
 
 export type Inbox = {
   open: CardRow[]
@@ -55,6 +70,8 @@ declare module 'orca' {
     'inbox.get': { output: Inbox }
     'card.send': { input: { id: string; choices: (number | null)[]; note: string }; output: { state: Card['state'] } }
     'card.dismiss': { input: { id: string }; output: { ok: true } }
+    /** You opened the card in a list: it is no longer new, on every screen. */
+    'card.seen': { input: { id: string }; output: { ok: true } }
     'card.open': { input: { id: string }; output: { ok: true } }
     'terminal.focus': { input: { terminalId: string }; output: { ok: true } }
     /** One chunk of a media file a card lists, base64; `size` is the whole file's length. */

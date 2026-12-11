@@ -16,6 +16,14 @@ export const PAGE = `<!doctype html>
   label.option { display: flex; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; margin: 6px 0; cursor: pointer; }
   label.option:has(input:checked) { border-color: var(--accent); outline: 1px solid var(--accent); }
   .tag { font-size: 11px; margin-left: 6px; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--line); }
+  .tags { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
+  .tags .tag { margin-left: 0; }
+  .tag.new { border-color: var(--accent); color: var(--accent); }
+  .tag.long { border-color: #dc2626; color: #dc2626; }
+  .tag.state { border-color: var(--warn); color: var(--warn); }
+  #filters { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+  #filters select, #filters input { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: inherit; }
+  #filters input { flex: 1; min-width: 140px; }
   textarea { width: 100%; box-sizing: border-box; min-height: 56px; margin-top: 8px; padding: 8px; border-radius: 8px; border: 1px solid var(--line); font: inherit; background: transparent; color: inherit; }
   button { font: inherit; padding: 7px 16px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; }
   button.primary { background: var(--accent); border-color: var(--accent); color: white; }
@@ -33,6 +41,7 @@ export const PAGE = `<!doctype html>
 <body>
 <main>
   <h1>Question Inbox</h1>
+  <div id="filters"></div>
   <div id="status" class="muted">Loading</div>
   <div id="open"></div>
   <div id="other"></div>
@@ -47,6 +56,26 @@ let expanded = null    // the one open card: null until you pick (a lone card op
 const linked = location.hash.startsWith('#card-') ? location.hash.slice(6) : null
 const openDetails = new Set(linked ? [linked] : [])
 let shown = ''
+// Filters narrow what is drawn, never what the page title counts.
+const filter = { project: '', status: '', search: '' }
+const STATUS = {
+  new: ['New', (c) => c.unread],
+  overdue: ['Waiting long', (c) => c.overdue],
+  flagged: ['Maybe answered', (c) => c.state === 'open' && !!c.resumed],
+  sent: ['Sent, not delivered', (c) => c.state === 'sent']
+}
+const inProject = (row) => !filter.project || row.project === filter.project
+const found = (...texts) => texts.join('\\n').toLowerCase().includes(filter.search.trim().toLowerCase())
+const shows = (card) => inProject(card) && (!filter.status || STATUS[filter.status][1](card)) &&
+  found(card.summary, card.agent, card.where, ...card.questions.map((q) => q.question))
+function tags(card) {
+  const box = el('div', { className: 'tags' }, el('span', { className: 'tag' }, card.project))
+  if (card.unread) box.append(el('span', { className: 'tag new' }, 'New'))
+  if (card.overdue) box.append(el('span', { className: 'tag long' }, 'Waiting long'))
+  if (card.state === 'sent') box.append(el('span', { className: 'tag state' }, 'Sent, not delivered'))
+  else if (card.state === 'open' && card.resumed) box.append(el('span', { className: 'tag state' }, 'Maybe answered'))
+  return box
+}
 
 function el(tag, props, ...children) {
   const node = Object.assign(document.createElement(tag), props || {})
@@ -91,13 +120,14 @@ function openCard(card, openId) {
   const sent = card.state === 'sent'
   const error = el('div', { className: 'error' })
   const count = card.questions.length
-  const state = sent ? ' · sent, waiting to deliver' : card.resumed ? ' · agent has worked since asking' : ''
   const head = who(card, card.createdAt)
-  head.append(' · ' + count + ' question' + (count > 1 ? 's' : '') + state)
+  head.append(' · ' + count + ' question' + (count > 1 ? 's' : ''))
   // A row per card so many fit on a screen; one opens at a time.
-  const box = el('details', { className: 'card', id: 'card-' + card.id, open: card.id === openId }, el('summary', null, head, el('div', { className: 'summary' }, card.summary)))
+  const box = el('details', { className: 'card', id: 'card-' + card.id, open: card.id === openId }, el('summary', null, tags(card), head, el('div', { className: 'summary' }, card.summary)))
   box.addEventListener('toggle', () => {
     const was = expanded
+    // Opening a card is what makes it no longer new, on every screen.
+    if (box.open && card.unread) post('api/seen', { id: card.id }).then(() => refresh(false))
     if (box.open) expanded = card.id
     else if (openIdNow() === card.id) expanded = ''
     if (expanded !== was) render(JSON.parse(shown))
@@ -137,7 +167,7 @@ function openCard(card, openId) {
 }
 
 function historyCard(card) {
-  const box = el('div', { className: 'card', id: 'card-' + card.id }, who(card, card.closedAt || (card.answer && card.answer.sentAt) || card.createdAt), el('div', null, card.summary))
+  const box = el('div', { className: 'card', id: 'card-' + card.id }, tags(card), who(card, card.closedAt || (card.answer && card.answer.sentAt) || card.createdAt), el('div', null, card.summary))
   if (card.state === 'closed') box.append(el('div', { className: 'muted' }, card.closedReason))
   if (card.answer) {
     card.questions.forEach((q, i) => {
@@ -148,6 +178,33 @@ function historyCard(card) {
   }
   box.append(detail(card))
   return box
+}
+
+function drawFilters(inbox) {
+  const box = document.getElementById('filters')
+  // Typing in the search box must not lose its focus: the pickers are rebuilt around it.
+  let input = box.querySelector('input')
+  if (!input) {
+    input = el('input', { type: 'search', placeholder: 'Search questions' })
+    input.addEventListener('input', () => { filter.search = input.value; render(JSON.parse(shown)) })
+  }
+  const pick = (key, first, options) => {
+    const select = el('select', null, el('option', { value: '' }, first), ...options.map(([value, label]) => el('option', { value }, label)))
+    select.value = filter[key]
+    select.addEventListener('change', () => { filter[key] = select.value; render(JSON.parse(shown)) })
+    return select
+  }
+  const projects = [...new Set([...inbox.open, ...inbox.history, ...inbox.dialogs, ...inbox.waiting].map((r) => r.project))].sort()
+  if (filter.project && !projects.includes(filter.project)) filter.project = ''
+  const scope = inbox.open.filter(inProject)
+  const active = filter.project || filter.status || filter.search.trim()
+  const clear = el('button', null, 'Clear filters')
+  clear.addEventListener('click', () => { filter.project = filter.status = filter.search = ''; input.value = ''; render(JSON.parse(shown)) })
+  box.replaceChildren(
+    pick('project', 'All projects', projects.map((p) => [p, p + ' (' + inbox.open.filter((c) => c.project === p).length + ')'])),
+    pick('status', 'Any status', Object.entries(STATUS).map(([value, s]) => [value, s[0] + ' (' + scope.filter(s[1]).length + ')'])),
+    input, ...(active ? [clear] : []))
+  box.hidden = !inbox.open.length && !inbox.history.length
 }
 
 // Several cards start closed so the whole list fits on a screen; a lone or linked card opens itself.
@@ -161,21 +218,30 @@ const openIdNow = () => openIdOf(JSON.parse(shown))
 
 function render(inbox) {
   document.title = (inbox.open.length ? '(' + inbox.open.length + ') ' : '') + 'Question Inbox'
-  document.getElementById('status').textContent = inbox.open.length || inbox.dialogs.length ? '' : 'No questions waiting.'
+  drawFilters(inbox)
+  const cards = inbox.open.filter(shows)
+  const active = filter.project || filter.status || filter.search.trim()
+  // A status or a search is about cards; dialog questions and stopped agents only follow the project.
+  const cardsOnly = filter.status || filter.search.trim()
+  const dialogs = cardsOnly ? [] : inbox.dialogs.filter(inProject)
+  const waiting = cardsOnly ? [] : inbox.waiting.filter(inProject)
+  const history = inbox.history.filter((c) => inProject(c) && found(c.summary, c.agent, c.where))
+  document.getElementById('status').textContent = !inbox.open.length && !inbox.dialogs.length ? 'No questions waiting.'
+    : active ? 'Showing ' + cards.length + ' of ' + inbox.open.length + ' open cards.' : ''
   const openId = openIdOf(inbox)
-  document.getElementById('open').replaceChildren(...inbox.open.map((card) => openCard(card, openId)))
+  document.getElementById('open').replaceChildren(...cards.map((card) => openCard(card, openId)))
   const other = []
-  for (const d of inbox.dialogs) {
+  for (const d of dialogs) {
     other.push(el('div', { className: 'card' }, who(d, d.since),
       ...d.questions.map((q) => el('div', null, el('div', { className: 'summary' }, q.question), el('div', { className: 'muted' }, q.options.join(' / ')))),
       el('div', { className: 'muted' }, "Asked in the terminal's own dialog: answer it there.")))
   }
-  if (inbox.waiting.length) {
+  if (waiting.length) {
     other.push(el('h2', null, 'Stopped, no question filed'))
-    for (const w of inbox.waiting) other.push(el('div', { className: 'muted' }, (w.needsYou ? 'Needs you' : 'Stopped') + ' · ' + w.where + ' · ' + w.agent + ' · ' + ago(w.since)))
+    for (const w of waiting) other.push(el('div', { className: 'muted' }, (w.needsYou ? 'Needs you' : 'Stopped') + ' · ' + w.where + ' · ' + w.agent + ' · ' + ago(w.since)))
   }
   document.getElementById('other').replaceChildren(...other)
-  document.getElementById('history').replaceChildren(...(inbox.history.length ? inbox.history.map(historyCard) : [el('div', { className: 'muted' }, 'Nothing answered yet.')]))
+  document.getElementById('history').replaceChildren(...(history.length ? history.map(historyCard) : [el('div', { className: 'muted' }, 'Nothing answered here.')]))
 }
 
 async function refresh(force) {

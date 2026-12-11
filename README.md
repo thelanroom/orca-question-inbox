@@ -18,6 +18,13 @@ You pick answers there; each answer is typed into the asking agent's terminal.
 - The detail tab (`editor/main.ts`) opens a card file and shows the full text, every option and
   the pictures and videos the card lists.
 
+Each card is tagged with its project (the repository its workspace belongs to; kept in the card
+file, so history shows it after the workspace is removed) and marked New until you open it in any
+list, Waiting long after 30 minutes open (`OVERDUE_MS`), Maybe answered when its agent has worked
+since asking, and Sent, not delivered. The panel and the web page filter by project, by one of
+those four marks, and by a search over the summary, questions, agent and workspace. Filters
+narrow what is drawn, never what the tab or the status bar counts.
+
 A card closes on its own when its terminal has been gone for a minute. When the agent works again
 before you answer from the list, the card stays open with a Dismiss button: you may have answered
 in the terminal, or typed something unrelated.

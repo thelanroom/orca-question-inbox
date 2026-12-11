@@ -63,6 +63,11 @@ export function startRemote(orca: OrcaWorkerApi, link: string): Backend {
         await getInbox()
         return result
       },
+      'card.seen': async (input) => {
+        const result = await call('api/seen', input)
+        await getInbox()
+        return result
+      },
       'card.open': here, 'terminal.focus': here, 'media.read': here
     },
     // Agents on this computer are not this inbox's business: their cards belong to the other one.

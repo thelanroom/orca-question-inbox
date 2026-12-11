@@ -1,6 +1,6 @@
 // The card lifecycle over the real worker: real card files in a temporary folder, a stand-in Orca
 // host, and a stand-in `orca` CLI that records what would be typed into the terminal.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -35,17 +35,20 @@ const sent = () => (existsSync(sentLog) ? readFileSync(sentLog, 'utf8').trim().s
 const status = (state: 'working' | 'blocked' | 'waiting' | 'done', terminalId = TERM) =>
   worker.emit('agent.status.changed', { workspaceId: null, workspaceListId: WORKSPACE.id, paneKey: 'pane', terminalId, title: 'Lead', state, receivedAt: realNow() })
 
-/** A stand-in for the `orca` CLI: records its arguments, or fails when `ok` is false. */
+/** A stand-in `orca` CLI in JavaScript, so it runs on Windows too: it records its arguments in `log`. */
+const recorder = (log: string) => `import { appendFileSync } from 'node:fs'\nappendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(' ') + '\\n')\n`
+
+/** Records what would be typed, or fails when `ok` is false. */
 function fakeCli(ok: boolean): void {
-  const path = join(dir, '..', `orca-${ok ? 'ok' : 'fail'}.sh`)
-  writeFileSync(path, ok ? `#!/bin/sh\necho "$@" >> "${sentLog}"\n` : '#!/bin/sh\nexit 1\n')
-  chmodSync(path, 0o755)
+  const path = join(dir, '..', `orca-${ok ? 'ok' : 'fail'}.mjs`)
+  writeFileSync(path, ok ? recorder(sentLog) : 'process.exit(1)\n')
   process.env.QUESTION_INBOX_ORCA = path
 }
 
 async function start(options: { terminals?: string[]; agents?: unknown[] } = {}): Promise<void> {
   const host = mockHost({
     capabilities: ['workspace:read', 'workspace:write', 'agent:read', 'notifications:show', 'settings:own'],
+    settings: { deviceName: 'Mac' },
     results: {
       'workspace.list': { workspaces: [{ ...WORKSPACE, status: { state: 'active', unread: false, terminalCount: 1, lastActivityAt: null } }], truncated: false },
       'agents.list': { agents: options.agents ?? [] },
@@ -307,6 +310,28 @@ test('an open card counts as waiting long after thirty minutes', async () => {
   assert.deepEqual((await inbox()).open.map((c) => c.overdue), [true, false], 'a sent card is waiting on the agent, not on you')
 })
 
+test('a card from a folder workspace, which names no path, is matched by the folder it was filed from', async () => {
+  await start()
+  write(card('1', { workspaceId: 'folder:abc', cwd: '/repo/fix-login' }))
+  const row = (await inbox()).open[0]
+  assert.equal(row.where, 'game / fix-login')
+  assert.equal(row.project, 'game')
+})
+
+test('a Windows card matches its workspace whatever the slashes and the case', async () => {
+  const windows = { ...WORKSPACE, path: 'D:/Work/Game' }
+  worker = await mountWorker(main, {
+    host: mockHost({
+      capabilities: ['workspace:read', 'agent:read', 'notifications:show', 'settings:own'],
+      results: { 'workspace.list': { workspaces: [{ ...windows, status: { state: 'active', unread: false, terminalCount: 0, lastActivityAt: null } }], truncated: false }, 'terminal.list': { terminals: [{ id: TERM }], truncated: false } }
+    }),
+    events: ['agent.status.changed'], hooks: ['agent.tool.before', 'agent.tool.after']
+  })
+  write(card('1', { workspaceId: 'repo-1::d:\\work\\game', cwd: 'd:\\work\\game' }))
+  write(card('2', { workspaceId: 'folder:abc', cwd: 'D:\\Work\\Game\\' }))
+  assert.deepEqual((await inbox()).open.map((c) => c.project), ['game', 'game'])
+})
+
 // The web page for another computer: the same worker, reached over HTTP.
 async function web(): Promise<string> {
   const url = (await inbox()).remoteUrl
@@ -324,7 +349,8 @@ test('the web page needs the secret link, and nothing else answers', async () =>
   const page = await fetch(url)
   assert.equal(page.status, 200)
   assert.match(await page.text(), /<title>Question Inbox<\/title>/)
-  assert.equal(stored_secret_mode(), 0o600)
+  // Windows has no such file modes.
+  if (process.platform !== 'win32') assert.equal(stored_secret_mode(), 0o600)
 })
 const stored_secret_mode = () => statSync(join(dir, '..', 'web.json')).mode & 0o777
 
@@ -400,7 +426,7 @@ const mountIt = (settings: Record<string, string>, results: Record<string, unkno
   mountWorker(main, {
     host: mockHost({
       capabilities: ['workspace:read', 'workspace:write', 'agent:read', 'notifications:show', 'settings:own', 'terminal:send'],
-      settings,
+      settings: { deviceName: 'Mac', ...settings },
       results: {
         'workspace.list': { workspaces: [{ ...WORKSPACE, status: { state: 'active', unread: false, terminalCount: 1, lastActivityAt: null } }], truncated: false },
         'agents.list': { agents: [] },
@@ -418,13 +444,12 @@ async function pair() {
   const pcDir = join(root, 'cards')
   mkdirSync(pcDir, { recursive: true })
   const pcLog = join(root, 'sent.log')
-  writeFileSync(join(root, 'orca.sh'), `#!/bin/sh\necho "$@" >> "${pcLog}"\n`)
-  chmodSync(join(root, 'orca.sh'), 0o755)
+  writeFileSync(join(root, 'orca.mjs'), recorder(pcLog))
   for (const folder of [join(dir, '..'), root]) writeFileSync(join(folder, 'web.json'), JSON.stringify({ token: TOKEN, port: 1 }))
   const mac = { dir: process.env.QUESTION_INBOX_DIR, cli: process.env.QUESTION_INBOX_ORCA }
   process.env.QUESTION_INBOX_WEB_PORT = String(macPort)
   worker = await mountIt({ remoteLink: link(pcPort), deviceName: 'Mac' })
-  Object.assign(process.env, { QUESTION_INBOX_DIR: pcDir, QUESTION_INBOX_ORCA: join(root, 'orca.sh'), QUESTION_INBOX_WEB_PORT: String(pcPort) })
+  Object.assign(process.env, { QUESTION_INBOX_DIR: pcDir, QUESTION_INBOX_ORCA: join(root, 'orca.mjs'), QUESTION_INBOX_WEB_PORT: String(pcPort) })
   const pc = await mountIt({ remoteLink: link(macPort), deviceName: 'PC' })
   Object.assign(process.env, { QUESTION_INBOX_DIR: mac.dir, QUESTION_INBOX_ORCA: mac.cli })
   return {

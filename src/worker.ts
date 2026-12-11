@@ -20,8 +20,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   // Read now, not at import or after a wait, so a test can give each worker its own folder and stand-ins.
   const env = process.env
   const dir = env.QUESTION_INBOX_DIR ?? join(homedir(), '.orca-question-inbox', 'cards')
-  // On Windows the CLI is a .cmd, which Node only runs through a shell: not with text an agent or a note supplies.
-  const cli = env.QUESTION_INBOX_ORCA !== undefined ? env.QUESTION_INBOX_ORCA || null : existsSync(MAC_CLI) ? MAC_CLI : null
+  // Only a native program: a .cmd runs through a shell, which must not see text an agent or a note supplies.
+  const installed = [MAC_CLI, join(env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'Programs', 'orca', 'resources', 'bin', 'orca.exe')]
+  const cli = env.QUESTION_INBOX_ORCA !== undefined ? env.QUESTION_INBOX_ORCA || null : installed.find((p) => existsSync(p)) ?? null
   const webHost = env.QUESTION_INBOX_WEB_HOST ?? tailscaleAddress()
   const webPort = env.QUESTION_INBOX_WEB_PORT ? Number(env.QUESTION_INBOX_WEB_PORT) : undefined
   const text = (key: string) => orca.settings.get(key).then((v) => (typeof v === 'string' ? v.trim() : ''), () => '')

@@ -14,6 +14,12 @@ const CHUNK = 512 * 1024
 const HISTORY = 50
 const GONE_MS = 60_000
 
+/** Orca writes `D:/a/b` where Node writes `D:\a\b`; Windows also ignores case. */
+const samePath = (path: string) => {
+  const slashed = path.replace(/\\/g, '/').replace(/\/+$/, '')
+  return /^[a-z]:/i.test(slashed) ? slashed.toLowerCase() : slashed
+}
+
 type AgentState = 'working' | 'blocked' | 'waiting' | 'done'
 type Agent = { state: AgentState; title: string; workspaceId: string | null; since: number }
 type Dialog = { callId?: string; since: number; questions: DialogRow['questions'] }
@@ -49,7 +55,13 @@ export function startLocal(orca: OrcaWorkerApi, options: LocalOptions): Local {
   const titles = new Map<string, string>()
   /** When a card's terminal was first seen missing. */
   const missing = new Map<string, number>()
-  const listId = (card: Card) => byPath.get(card.workspaceId.split('::')[1] ?? '') ?? null
+  // A worktree card carries `<repo>::<path>`. A folder workspace's card carries `folder:<id>`, which no
+  // list uses, so it is found by its terminal's agent, or else by the exact folder it was filed from.
+  const listId = (card: Card) => {
+    const path = card.workspaceId.split('::')[1]
+    if (path) return byPath.get(samePath(path)) ?? null
+    return agents.get(card.terminalId)?.workspaceId ?? byPath.get(samePath(card.cwd)) ?? null
+  }
 
   const file = (id: string) => join(DIR, `${id}.qcard.json`)
   const save = (card: Card) => writeFile(file(card.id), `${JSON.stringify(card, null, 2)}\n`)
@@ -65,7 +77,7 @@ export function startLocal(orca: OrcaWorkerApi, options: LocalOptions): Local {
     const { workspaces: list } = await orca.host.call('workspace.list', { includeStatus: true })
     for (const w of list) {
       workspaces.set(w.id, { project: w.project || w.name, name: w.name })
-      byPath.set(w.path, w.id)
+      byPath.set(samePath(w.path), w.id)
       if (!w.status?.terminalCount) continue
       const found = await orca.host.call('agents.list', { workspaceId: w.id }).catch(() => ({ agents: [] }))
       for (const a of found.agents) {
@@ -144,10 +156,10 @@ export function startLocal(orca: OrcaWorkerApi, options: LocalOptions): Local {
     await save(card)
   }
 
-  /** The CLI types into any terminal without moving your view. */
+  /** The CLI types into any terminal without moving your view. A `.mjs` is the tests' stand-in, which must run on every system. */
   const viaCli = (cli: string, terminalId: string, text: string) =>
     new Promise<boolean>((resolve) =>
-      execFile(cli, ['terminal', 'send', '--terminal', terminalId, '--text', text, '--enter', '--json'], (error, stdout) => {
+      execFile(cli.endsWith('.mjs') ? process.execPath : cli, [...(cli.endsWith('.mjs') ? [cli] : []), 'terminal', 'send', '--terminal', terminalId, '--text', text, '--enter', '--json'], (error, stdout) => {
         if (error) orca.log(`send to ${terminalId} failed: ${error.message} ${stdout}`)
         resolve(!error)
       })
@@ -314,7 +326,7 @@ export function startLocal(orca: OrcaWorkerApi, options: LocalOptions): Local {
     if (!card) throw new Error('No such card.')
     // editor.open takes a path inside a workspace, so the cards folder is one (see README, Install).
     const { workspaces: list } = await orca.host.call('workspace.list')
-    const folder = list.find((w) => w.path === DIR)
+    const folder = list.find((w) => samePath(w.path) === samePath(DIR))
     if (!folder) throw new Error(`Add the cards folder to Orca once: orca repo add ${DIR}`)
     await orca.host.call('editor.open', { workspaceId: folder.id, path: `${id}.qcard.json` })
     // The tab opens in the cards folder's workspace: without showing that workspace, nothing seems to happen.

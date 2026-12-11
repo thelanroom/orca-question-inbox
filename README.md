@@ -73,12 +73,8 @@ panel is tested for drawing many cards; the detail tab and the web page's looks 
 ## Limits
 
 - Claude Code agents in local Orca terminals only.
-- Off macOS there is no CLI the worker can run safely (on Windows it is a `.cmd`, which Node only
-  runs through a shell), so the answer goes through the host's `terminal.sendText`. The host only
-  types into the worktree in view: when it refuses, the worker shows the terminal's workspace
-  (`workspace.open`) and tries again, so the view can jump when an answer is delivered. A refused
-  answer leaves the card open. Checked on the Mac with the CLI switched off; not run on Windows.
-- Answers are delivered through the Orca CLI in `/Applications/Orca.app`, because the plugin
-  host's own `terminal.sendText` reaches only the focused worktree.
+- Answers are typed with the Orca CLI: `/Applications/Orca.app` on macOS, `orca.exe` of the per-user
+  install on Windows. Where neither exists they go through the host's `terminal.sendText`, which only
+  reaches the worktree in view, so the view can jump; a refused answer leaves the card open.
 - An agent whose terminal closed stays under "Stopped" until the plugin restarts, unless it had
   an open card.

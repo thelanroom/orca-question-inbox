@@ -1,6 +1,6 @@
 // The card lifecycle over the real worker: real card files in a temporary folder, a stand-in Orca
 // host, and a stand-in `orca` CLI that records what would be typed into the terminal.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, assert, beforeEach, mockHost, mountWorker, test } from 'orca/testing'
@@ -60,6 +60,8 @@ beforeEach(() => {
   mkdirSync(dir)
   sentLog = join(root, 'sent.log')
   process.env.QUESTION_INBOX_DIR = dir
+  process.env.QUESTION_INBOX_WEB_HOST = '127.0.0.1'
+  process.env.QUESTION_INBOX_WEB_PORT = '0'
   fakeCli(true)
 })
 afterEach(async () => {
@@ -247,4 +249,69 @@ test('a half-written card file is skipped, then read once complete', async () =>
   assert.deepEqual((await inbox()).open, [])
   write(card('1'))
   assert.equal((await inbox()).open.length, 1)
+})
+
+// The web page for another computer: the same worker, reached over HTTP.
+async function web(): Promise<string> {
+  const url = (await inbox()).remoteUrl
+  assert.ok(url, 'the page is on')
+  return url
+}
+
+test('the web page needs the secret link, and nothing else answers', async () => {
+  await start()
+  const url = await web()
+  assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/[\w-]{32}\/$/)
+  const origin = new URL(url).origin
+  assert.equal((await fetch(`${origin}/`)).status, 404)
+  assert.equal((await fetch(`${origin}/wrong-secret/api/inbox`)).status, 404)
+  const page = await fetch(url)
+  assert.equal(page.status, 200)
+  assert.match(await page.text(), /<title>Question Inbox<\/title>/)
+  assert.equal(stored_secret_mode(), 0o600)
+})
+const stored_secret_mode = () => statSync(join(dir, '..', 'web.json')).mode & 0o777
+
+test('a card answered from the web page is typed into the terminal like one answered in Orca', async () => {
+  await start()
+  write(card('1'))
+  const url = await web()
+  const listed = (await (await fetch(`${url}api/inbox`)).json()) as Inbox
+  assert.deepEqual(listed.open.map((c) => c.summary), ['Summary 1'])
+  const post = (data: unknown) => fetch(`${url}api/send`, { method: 'POST', body: JSON.stringify(data) })
+  const refused = await post({ id: '1', choices: [0, null], note: '' })
+  assert.equal(refused.status, 400)
+  assert.match(((await refused.json()) as { error: string }).error, /Pick an answer/)
+  assert.equal((await post({ id: '1', choices: [0, 7], note: '' })).status, 400, 'an option the card does not have')
+  assert.equal((await post({ id: '1', choices: 'a', note: 5 })).status, 400)
+  assert.deepEqual(sent(), [])
+  const ok = await post({ id: '1', choices: [1, 0], note: 'from the PC' })
+  assert.deepEqual(await ok.json(), { state: 'answered' })
+  assert.deepEqual(sent(), [`terminal send --terminal ${TERM} --text Answer to card 1: Q1 = b (Wait). Q2 = a (Yes). Note: from the PC --enter --json`])
+})
+
+test('the web page serves the media a card lists, with seeking, and no other file', async () => {
+  await start()
+  const clip = join(dir, '..', 'clip.mp4')
+  writeFileSync(clip, Buffer.from('0123456789'))
+  write(card('1', { media: [clip] }))
+  const url = await web()
+  const whole = await fetch(`${url}media?card=1&i=0`)
+  assert.equal(whole.headers.get('content-type'), 'video/mp4')
+  assert.equal(await whole.text(), '0123456789')
+  const part = await fetch(`${url}media?card=1&i=0`, { headers: { range: 'bytes=4-6' } })
+  assert.equal(part.status, 206)
+  assert.equal(part.headers.get('content-range'), 'bytes 4-6/10')
+  assert.equal(await part.text(), '456')
+  assert.equal((await fetch(`${url}media?card=1&i=1`)).status, 404)
+  assert.equal((await fetch(`${url}media?card=9&i=0`)).status, 404)
+  assert.equal((await fetch(`${url}media?card=1&i=../../etc/hosts`)).status, 404)
+})
+
+test('a flagged card can be dismissed from the web page', async () => {
+  await start()
+  write(card('1', { seenIdle: true, resumed: true }))
+  const url = await web()
+  assert.equal((await fetch(`${url}api/dismiss`, { method: 'POST', body: JSON.stringify({ id: '1' }) })).status, 200)
+  assert.equal(stored('1').state, 'closed')
 })

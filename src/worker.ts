@@ -2,17 +2,20 @@
 // The plugin's worker (Node). It owns the cards folder, knows which agents are stopped,
 // delivers answers into terminals and reads media for the detail tab.
 import { execFile } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { existsSync, watch } from 'node:fs'
 import { mkdir, open, readFile, readdir, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { Card, CardRow, DialogRow, Inbox, WaitingRow } from './protocol'
+import { startWeb, tailscaleAddress } from './web'
 
 // Answers are JSON capped at 1 MiB; 512 KiB of bytes is ~683 KiB of base64.
 const CHUNK = 512 * 1024
 const HISTORY = 50
 const GONE_MS = 60_000
+const WEB_PORT = 47821
 const APP_CLI = '/Applications/Orca.app/Contents/Resources/bin/orca'
 
 let stop = (): void => {}
@@ -35,6 +38,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const workspaces = new Map<string, string>()
   const byPath = new Map<string, string>()
   const titles = new Map<string, string>()
+  let remoteUrl: string | undefined
   /** When a card's terminal was first seen missing. */
   const missing = new Map<string, number>()
   const listId = (card: Card) => byPath.get(card.workspaceId.split('::')[1] ?? '') ?? null
@@ -74,7 +78,8 @@ export default function activate(orca: OrcaWorkerApi): void {
       history: rows.filter((c) => c.state === 'answered' || c.state === 'closed')
         .sort((a, b) => (b.closedAt ?? b.answer?.sentAt ?? 0) - (a.closedAt ?? a.answer?.sentAt ?? 0)).slice(0, HISTORY),
       dialogs: dialogRows,
-      waiting
+      waiting,
+      remoteUrl
     }
   }
 
@@ -204,17 +209,21 @@ export default function activate(orca: OrcaWorkerApi): void {
     publish()
   })
 
-  orca.panels.handle('inbox.get', async () => {
+  async function getInbox(): Promise<Inbox> {
     await ready
     await scan()
     await sweep()
     return inbox()
-  })
+  }
 
-  orca.panels.handle('card.send', async ({ id, choices, note }) => {
+  /** Also called by the web page, so the input is checked, not trusted. */
+  async function send({ id, choices, note }: { id: string; choices: (number | null)[]; note: string }): Promise<{ state: Card['state'] }> {
     await ready
     const card = cards.get(id)
     if (!card || card.state !== 'open') throw new Error('This card is no longer open.')
+    const valid = typeof note === 'string' && note.length <= 2000 && Array.isArray(choices) && choices.length === card.questions.length &&
+      choices.every((c, i) => c === null || (Number.isInteger(c) && c >= 0 && c < card.questions[i].options.length))
+    if (!valid) throw new Error('This answer does not fit the card.')
     if (card.questions.some((_, i) => choices[i] == null) && !note.trim()) throw new Error('Pick an answer for every question, or write a note.')
     card.answer = { choices, note: note.trim(), sentAt: Date.now() }
     card.state = 'sent'
@@ -229,14 +238,39 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (state !== 'working') await deliver(card)
     publish()
     return { state: card.state }
-  })
+  }
 
-  orca.panels.handle('card.dismiss', async ({ id }) => {
+  async function dismiss(id: string): Promise<{ ok: true }> {
     const card = cards.get(id)
     if (card?.state === 'open') await close(card, 'Dismissed: answered in the terminal.')
     publish()
-    return { ok: true as const }
-  })
+    return { ok: true }
+  }
+
+  /** The page for a browser on another computer: on the Tailscale address only, behind a secret link. */
+  async function serveWeb(): Promise<() => void> {
+    const configFile = join(DIR, '..', 'web.json')
+    let config = JSON.parse(await readFile(configFile, 'utf8').catch(() => 'null')) as { token: string; port: number } | null
+    if (!config?.token) {
+      config = { token: randomBytes(24).toString('base64url'), port: WEB_PORT }
+      await writeFile(configFile, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 })
+    }
+    const host = process.env.QUESTION_INBOX_WEB_HOST ?? tailscaleAddress()
+    if (!host) {
+      orca.log('web page off: Tailscale is not running on this computer')
+      return () => {}
+    }
+    const web = await startWeb({
+      host, port: Number(process.env.QUESTION_INBOX_WEB_PORT ?? config.port), token: config.token,
+      api: { inbox: getInbox, send, dismiss: dismiss, media: (cardId, index) => cards.get(cardId)?.media[index] ?? null }
+    })
+    remoteUrl = `http://${host}:${web.port}/${config.token}/`
+    return web.close
+  }
+
+  orca.panels.handle('inbox.get', getInbox)
+  orca.panels.handle('card.send', send)
+  orca.panels.handle('card.dismiss', ({ id }) => dismiss(id))
 
   orca.panels.handle('card.open', async ({ id }) => {
     const card = cards.get(id)
@@ -282,9 +316,15 @@ export default function activate(orca: OrcaWorkerApi): void {
       clearTimeout(timer)
       timer = setTimeout(() => void scan(), 200)
     })
+    const closeWeb = await serveWeb().catch((e) => {
+      orca.log(`web page off: ${e}`)
+      return () => {}
+    })
     stop = () => {
       clearTimeout(timer)
       watcher.close()
+      closeWeb()
     }
+    if (stopped) stop()
   })()
 }

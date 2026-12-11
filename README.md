@@ -21,6 +21,15 @@ A card closes on its own when its terminal has been gone for a minute. When the 
 before you answer from the list, the card stays open with a Dismiss button: you may have answered
 in the terminal, or typed something unrelated.
 
+## From another computer
+
+The worker also serves the inbox as a web page (`src/web.ts`, `src/web-page.ts`): the same cards,
+Send and Dismiss, with pictures and videos playing in the page. It listens only on this Mac's
+Tailscale address, port 47821, and every path starts with a secret kept in
+`~/.orca-question-inbox/web.json`. The full link is in the panel's Remote tab. Anyone with the
+link can read cards and answer them. To get a new secret, delete `web.json` and restart the
+plugin (`orca plugin restart local.question-inbox`). With Tailscale off, the page is off.
+
 ## Install
 
 1. `orca plugin dev load ~/Amanotes/orca-question-inbox` and approve what it prints.

@@ -39,7 +39,14 @@ export type DialogRow = {
 /** An agent that stopped without filing a card. */
 export type WaitingRow = { terminalId: string; where: string; agent: string; since: number; needsYou: boolean }
 
-export type Inbox = { open: CardRow[]; history: CardRow[]; dialogs: DialogRow[]; waiting: WaitingRow[] }
+export type Inbox = {
+  open: CardRow[]
+  history: CardRow[]
+  dialogs: DialogRow[]
+  waiting: WaitingRow[]
+  /** The link that opens the inbox in a browser on another computer; absent when the page is off. */
+  remoteUrl?: string
+}
 
 declare module 'orca' {
   interface PluginRequests {

@@ -1,6 +1,6 @@
 // The sidebar list: open cards with their answers, dialog questions, stopped agents, history.
 import {
-  atom, Badge, Button, Callout, Card, Collapsible, EmptyState, plugin, RadioGroup, read, RelativeTime,
+  atom, Badge, Button, Callout, Card, Code, Collapsible, EmptyState, plugin, RadioGroup, read, RelativeTime,
   Row, set, Stack, Tab, Tabs, Text, Textarea, update, type PanelContext
 } from 'orca'
 import type { CardRow, Inbox } from './protocol'
@@ -155,6 +155,16 @@ export default function Panel() {
       </Tab>
       <Tab value="history" label="History">
         <History cards={now.history} />
+      </Tab>
+      <Tab value="remote" label="Remote">
+        {now.remoteUrl ? (
+          <Stack gap="sm">
+            <Text size="sm">Open this link in a browser on another computer on your Tailscale network. Anyone with the link can read cards and answer them: do not share it.</Text>
+            <Code block>{now.remoteUrl}</Code>
+          </Stack>
+        ) : (
+          <EmptyState title="The web page is off" description="Start Tailscale on this Mac, then restart the plugin." icon="globe" />
+        )}
       </Tab>
     </Tabs>
   )

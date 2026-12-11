@@ -273,6 +273,8 @@ export function startLocal(orca: OrcaWorkerApi): Backend {
     const folder = list.find((w) => w.path === DIR)
     if (!folder) throw new Error(`Add the cards folder to Orca once: orca repo add ${DIR}`)
     await orca.host.call('editor.open', { workspaceId: folder.id, path: `${id}.qcard.json` })
+    // The tab opens in the cards folder's workspace: without showing that workspace, nothing seems to happen.
+    await orca.host.call('workspace.open', { workspaceId: folder.id })
     return { ok: true as const }
   }
 

@@ -251,6 +251,20 @@ test('a half-written card file is skipped, then read once complete', async () =>
   assert.equal((await inbox()).open.length, 1)
 })
 
+test('Details opens the card file in a tab and shows the workspace that holds it', async () => {
+  await start()
+  write(card('1'))
+  await inbox()
+  await assert.rejects(worker.request('card.open', { id: '1' }), /Add the cards folder to Orca once/)
+  const folder = { id: 'folder-1', kind: 'folder', name: 'cards', path: dir, branch: null, hostId: null }
+  worker.host.respond('workspace.list', { workspaces: [WORKSPACE, folder], truncated: false })
+  worker.host.respond('editor.open', { opened: true })
+  worker.host.respond('workspace.open', { opened: true })
+  await worker.request('card.open', { id: '1' })
+  assert.deepEqual(worker.host.callsOf('editor.open'), [{ workspaceId: 'folder-1', path: '1.qcard.json' }])
+  assert.deepEqual(worker.host.callsOf('workspace.open'), [{ workspaceId: 'folder-1' }])
+})
+
 // The web page for another computer: the same worker, reached over HTTP.
 async function web(): Promise<string> {
   const url = (await inbox()).remoteUrl

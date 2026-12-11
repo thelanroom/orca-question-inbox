@@ -50,10 +50,12 @@ plugin runs in local mode (`src/local.ts`).
 
 `orca plugin test .` runs the card lifecycle over the real worker (card files in a temporary
 folder, a stand-in Orca host and a stand-in `orca` CLI) and the card command's refusals. The
-panel and the detail tab have no tests.
+panel is tested for drawing many cards; the detail tab and the web page's looks have no tests.
 
 ## Limits
 
+- The panel draws every open card in full. Orca refuses a panel drawing over 512 KiB, which the
+  largest card shape (4 questions of 4 options) reaches near 190 open cards; 100 are tested.
 - Claude Code agents in local Orca terminals only.
 - Answers are delivered through the Orca CLI in `/Applications/Orca.app`, because the plugin
   host's own `terminal.sendText` reaches only the focused worktree.

@@ -13,6 +13,8 @@ import { OVERDUE_MS, type Card, type CardRow, type DialogRow, type Inbox, type W
 const CHUNK = 512 * 1024
 const HISTORY = 50
 const GONE_MS = 60_000
+// A waiting row comes back with the agent's next status, so it may leave sooner than a card closes.
+const AGENT_GONE_MS = 15_000
 
 /** Orca writes `D:/a/b` where Node writes `D:\a\b`; Windows also ignores case. */
 const samePath = (path: string) => {
@@ -53,7 +55,7 @@ export function startLocal(orca: OrcaWorkerApi, options: LocalOptions): Local {
   const workspaces = new Map<string, { project: string; name: string }>()
   const byPath = new Map<string, string>()
   const titles = new Map<string, string>()
-  /** When a card's terminal was first seen missing. */
+  /** When a card's terminal was first seen missing, by card id; an agent's, by `agent:<terminal id>`. */
   const missing = new Map<string, number>()
   // A worktree card carries `<repo>::<path>`. A folder workspace's card carries `folder:<id>`, which no
   // list uses, so it is found by its terminal's agent, or else by the exact folder it was filed from.
@@ -211,10 +213,10 @@ export function startLocal(orca: OrcaWorkerApi, options: LocalOptions): Local {
     }
   }
 
-  /** Closes cards whose terminal no longer exists. */
+  /** Closes cards whose terminal no longer exists, and forgets the agents of such terminals: Orca has no event for a closed terminal. */
   async function sweep(): Promise<void> {
     const live = [...cards.values()].filter((c) => c.state === 'open' || c.state === 'sent')
-    for (const workspaceId of new Set(live.map(listId))) {
+    for (const workspaceId of new Set([...live.map(listId), ...[...agents.values()].map((a) => a.workspaceId)])) {
       if (!workspaceId) continue
       const listed = await orca.host.call('terminal.list', { workspaceId }).catch(() => null)
       if (!listed || listed.truncated) continue
@@ -228,6 +230,17 @@ export function startLocal(orca: OrcaWorkerApi, options: LocalOptions): Local {
         else if (Date.now() - missing.get(card.id)! > GONE_MS) {
           agents.delete(card.terminalId)
           await close(card, "The agent's terminal was closed.")
+        }
+      }
+      for (const [terminalId, agent] of agents) {
+        if (agent.workspaceId !== workspaceId) continue
+        const key = `agent:${terminalId}`
+        if (ids.has(terminalId)) missing.delete(key)
+        else if (!missing.has(key)) missing.set(key, Date.now())
+        else if (Date.now() - missing.get(key)! > AGENT_GONE_MS) {
+          agents.delete(terminalId)
+          dialogs.delete(terminalId)
+          missing.delete(key)
         }
       }
     }
@@ -368,8 +381,9 @@ export function startLocal(orca: OrcaWorkerApi, options: LocalOptions): Local {
     await scan()
     // Deactivated while starting: a watcher opened now would never be closed.
     if (stopped) return
-    // "Waiting long" is a matter of time, not of an event: tell the lists once a minute.
-    const minute = setInterval(publish, 60_000)
+    // "Waiting long" is a matter of time, not of an event: tell the lists once a minute. So is a closed
+    // terminal, which nothing announces: look for those first, or its rows stay while no list is asked for.
+    const minute = setInterval(() => void sweep().catch((e) => orca.log(`sweep failed: ${e}`)).then(publish), 60_000)
     const watcher = watch(DIR, () => {
       clearTimeout(timer)
       timer = setTimeout(() => void scan(), 200)

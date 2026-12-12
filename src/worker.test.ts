@@ -703,3 +703,16 @@ test('Go on a terminal of another device says so when no paired Orca has it', as
   await assert.rejects(worker.request('terminal.focus', { terminalId: 'term-there', elsewhere: true }), /Pair this Orca/)
   assert.deepEqual(worker.host.callsOf('notifications.show').at(-1), { title: 'Cannot show that terminal', body: 'It is on another device. Pair this Orca with that device to jump to its terminals from here.' })
 })
+
+test('a stopped agent leaves the waiting list once its terminal has been closed for a while', async () => {
+  await start({ terminals: [TERM, 'term_2'] })
+  await status('done')
+  await status('done', 'term_2')
+  let now = realNow()
+  Date.now = () => now
+  assert.equal((await inbox()).waiting.length, 2)
+  worker.host.respond('terminal.list', { terminals: [{ id: TERM, title: 'Lead' }], truncated: false })
+  assert.equal((await inbox()).waiting.length, 2, 'one absence proves nothing: Orca may be restarting')
+  now += 16_000
+  assert.deepEqual((await inbox()).waiting.map((w) => w.terminalId), [TERM])
+})

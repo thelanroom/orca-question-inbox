@@ -3,7 +3,7 @@
 // answers into their terminals and reads media for the detail tab. hub.ts adds the other devices.
 import { execFile } from 'node:child_process'
 import { watch } from 'node:fs'
-import { mkdir, open, readFile, readdir, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, readdir, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { Backend } from './backend'
@@ -141,7 +141,34 @@ export function startLocal(orca: OrcaWorkerApi, options: LocalOptions): Local {
         // A card still being written: the next change event reads it again.
       }
     }
+    await explanations(names)
     publish()
+  }
+
+  /**
+   * An agent's explanation arrives as its own file (`<card id>.<time>.reply.json`, from ask-owner.mjs), so
+   * that only this worker ever writes a card file. It goes to the oldest question still without one.
+   */
+  async function explanations(names: string[]): Promise<void> {
+    for (const name of names) {
+      const id = /^(.+?)\.\d+\.reply\.json$/.exec(name)?.[1]
+      if (!id) continue
+      let reply: { text?: unknown; at?: unknown }
+      try {
+        reply = JSON.parse(await readFile(join(DIR, name), 'utf8'))
+      } catch {
+        continue // Still being written: the next change event reads it again.
+      }
+      await unlink(join(DIR, name)).catch(() => {})
+      const card = cards.get(id)
+      if (!card || typeof reply.text !== 'string' || !reply.text.trim()) continue
+      const repliedAt = typeof reply.at === 'number' ? reply.at : Date.now()
+      const asked = (card.asks ??= []).find((a) => a.reply === undefined)
+      if (asked) Object.assign(asked, { reply: reply.text.trim(), repliedAt })
+      else card.asks.push({ text: '', askedAt: repliedAt, reply: reply.text.trim(), repliedAt })
+      await save(card)
+      void orca.host.call('notifications.show', { title: `Explanation from ${where(listId(card))}`, body: reply.text.trim().slice(0, 200) }).catch(() => {})
+    }
   }
 
   function answerLine(card: Card): string {
@@ -193,6 +220,26 @@ export function startLocal(orca: OrcaWorkerApi, options: LocalOptions): Local {
       orca.log(`send to ${card.terminalId} failed: ${e}`)
       return false
     }
+  }
+
+  const EXPLAIN = 'Explain this card and each of its options in simpler words.'
+  /** What the agent reads: it must explain on the card and go on waiting, not take this for the answer. */
+  function askLine(card: Card, text: string): string {
+    const how = card.replyWith ? `${card.replyWith} <file>` : `the ask-owner script with: --reply ${card.id} <file>`
+    return `Question about card ${card.id} (this is not the answer): ${text} Write your explanation in plain words to a text file, file it with ${how}, then end your turn. The card stays open and the answer comes later.`
+  }
+  /** Types every question not yet delivered. A refusal leaves it for the agent's next stop, or for you to ask again. */
+  async function deliverAsks(card: Card): Promise<boolean> {
+    for (const ask of card.asks ?? []) {
+      if (ask.deliveredAt) continue
+      const line = askLine(card, ask.text || EXPLAIN).replace(/\s*\n\s*/g, ' ')
+      if (!(await (options.cli ? viaCli(options.cli, card.terminalId, line) : viaHost(card, line)))) return false
+      ask.deliveredAt = Date.now()
+      // The agent now works to explain: that is not "it may have its answer".
+      delete card.seenIdle
+      await save(card)
+    }
+    return true
   }
 
   async function deliver(card: Card): Promise<void> {
@@ -258,6 +305,7 @@ export function startLocal(orca: OrcaWorkerApi, options: LocalOptions): Local {
     for (const card of cards.values()) {
       if (card.terminalId !== e.terminalId) continue
       if (card.state === 'sent' && e.state !== 'working') await deliver(card)
+      else if (card.state === 'open' && e.state !== 'working' && card.asks?.some((a) => !a.deliveredAt)) await deliverAsks(card)
       else if (card.state === 'open' && e.state !== 'working' && !card.seenIdle) {
         card.seenIdle = true
         await save(card)
@@ -320,6 +368,27 @@ export function startLocal(orca: OrcaWorkerApi, options: LocalOptions): Local {
     if (state !== 'working') await deliver(card)
     publish()
     return { state: card.state }
+  }
+
+  /** Also called by the web page, so the input is checked, not trusted. */
+  async function ask({ id, text }: { id: string; text: string }): Promise<{ ok: true }> {
+    await ready
+    const card = cards.get(id)
+    if (!card || card.state !== 'open') throw new Error('This card is no longer open.')
+    if (typeof text !== 'string' || text.length > 2000) throw new Error('This question does not fit the card.')
+    if (card.asks?.some((a) => a.reply === undefined)) throw new Error('The agent has not explained your last question yet.')
+    const asked = { text: text.trim(), askedAt: Date.now() }
+    ;(card.asks ??= []).push(asked)
+    await save(card)
+    // A busy agent gets the question when it stops (agent.status.changed).
+    if (agents.get(card.terminalId)?.state !== 'working' && !(await deliverAsks(card))) {
+      card.asks.splice(card.asks.indexOf(asked), 1)
+      await save(card)
+      publish()
+      throw new Error("The question could not be typed into the agent's terminal.")
+    }
+    publish()
+    return { ok: true }
   }
 
   async function dismiss(id: string): Promise<{ ok: true }> {
@@ -397,7 +466,7 @@ export function startLocal(orca: OrcaWorkerApi, options: LocalOptions): Local {
   })()
 
   return {
-    handlers: { 'inbox.get': getInbox, 'card.send': send, 'card.dismiss': ({ id }) => dismiss(id), 'card.seen': ({ id }) => seen(id), 'card.open': open_, 'terminal.focus': focus, 'media.read': mediaRead },
+    handlers: { 'inbox.get': getInbox, 'card.send': send, 'card.ask': ask, 'card.dismiss': ({ id }) => dismiss(id), 'card.seen': ({ id }) => seen(id), 'card.open': open_, 'terminal.focus': focus, 'media.read': mediaRead },
     onStatus, toolBefore, toolAfter,
     stop: () => stop(),
     ready, inbox, refresh,

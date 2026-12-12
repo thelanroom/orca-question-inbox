@@ -716,3 +716,49 @@ test('a stopped agent leaves the waiting list once its terminal has been closed 
   now += 16_000
   assert.deepEqual((await inbox()).waiting.map((w) => w.terminalId), [TERM])
 })
+
+test('a question about a card is typed to its agent, and the explanation it files shows on the card', async () => {
+  await start()
+  write(card('1', { replyWith: 'node "/skill/ask-owner.mjs" --reply 1' }))
+  await status('done')
+  assert.deepEqual(await worker.request('card.ask', { id: '1', text: 'What does\n"merge" change for players?' }), { ok: true })
+  const [line] = sent()
+  assert.match(line, /^terminal send --terminal term_1 --text Question about card 1 \(this is not the answer\): What does "merge" change for players\? /)
+  assert.match(line, /file it with node "\/skill\/ask-owner\.mjs" --reply 1 <file>, then end your turn/)
+  assert.equal(stored('1').state, 'open')
+  await assert.rejects(worker.request('card.ask', { id: '1', text: 'And?' }), /has not explained/)
+
+  // The agent works to explain, then stops: that is not "maybe answered".
+  await status('working')
+  writeFileSync(join(dir, '1.1700000000000.reply.json'), JSON.stringify({ text: 'Players see the fix today.\nNothing else changes.', at: 5 }))
+  await status('done')
+  const [row] = (await inbox()).open
+  assert.deepEqual(row.asks?.map((a) => [a.text, a.reply, a.repliedAt]), [['What does\n"merge" change for players?', 'Players see the fix today.\nNothing else changes.', 5]])
+  assert.ok(!row.resumed)
+  assert.ok(!existsSync(join(dir, '1.1700000000000.reply.json')), 'the explanation now lives on the card')
+  assert.deepEqual(worker.host.callsOf('notifications.show').at(-1), { title: 'Explanation from game / fix-login', body: 'Players see the fix today.\nNothing else changes.' })
+  assert.deepEqual(await worker.request('card.ask', { id: '1', text: '' }), { ok: true }, 'explained: you may ask again')
+  assert.match(sent().at(-1)!, /Explain this card and each of its options in simpler words\./)
+})
+
+test('a busy agent gets the question about its card when it stops', async () => {
+  await start()
+  write(card('1'))
+  await status('working')
+  await worker.request('card.ask', { id: '1', text: 'Why b?' })
+  assert.deepEqual(sent(), [])
+  assert.equal((await inbox()).open[0].asks?.[0].deliveredAt, undefined)
+  await status('done')
+  assert.match(sent()[0], /Question about card 1 .*Why b\? .*the ask-owner script with: --reply 1 <file>/)
+  assert.ok((await inbox()).open[0].asks?.[0].deliveredAt)
+})
+
+test('a question that cannot be typed is not kept on the card', async () => {
+  fakeCli(false)
+  await start()
+  write(card('1'))
+  await status('done')
+  await assert.rejects(worker.request('card.ask', { id: '1', text: 'Why?' }), /could not be typed/)
+  assert.deepEqual(stored('1').asks, [])
+  assert.equal(stored('1').state, 'open')
+})

@@ -38,6 +38,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   running.add(backend)
   orca.panels.handle('inbox.get', async () => (await backend).handlers['inbox.get'](undefined))
   orca.panels.handle('card.send', async (input) => (await backend).handlers['card.send'](input))
+  orca.panels.handle('card.ask', async (input) => (await backend).handlers['card.ask'](input))
   orca.panels.handle('card.dismiss', async (input) => (await backend).handlers['card.dismiss'](input))
   orca.panels.handle('card.seen', async (input) => (await backend).handlers['card.seen'](input))
   orca.panels.handle('card.open', async (input) => (await backend).handlers['card.open'](input))

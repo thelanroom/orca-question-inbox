@@ -2,6 +2,8 @@
 
 export type Option = { label: string; effect: string }
 export type Question = { question: string; options: Option[]; recommended: number; why: string }
+/** Something you asked the agent about its card before answering, and what it said. An agent may also add an explanation unasked: then `text` is empty. */
+export type Ask = { text: string; askedAt: number; deliveredAt?: number; reply?: string; repliedAt?: number }
 export type Answer = { choices: (number | null)[]; note: string; sentAt: number; deliveredAt?: number }
 
 /** One file in the cards folder, written by bin/ask-owner.mjs and updated by the worker. */
@@ -26,6 +28,10 @@ export type Card = {
   /** The agent worked again before an answer was sent from the list: it may have its answer. */
   resumed?: boolean
   answer?: Answer
+  /** The questions you asked the agent about this card, oldest first. */
+  asks?: Ask[]
+  /** The command that files an explanation for this card, written by the script that filed it. */
+  replyWith?: string
   closedReason?: string
   closedAt?: number
 }
@@ -78,6 +84,8 @@ declare module 'orca' {
   interface PluginRequests {
     'inbox.get': { output: Inbox }
     'card.send': { input: { id: string; choices: (number | null)[]; note: string }; output: { state: Card['state'] } }
+    /** Asks the card's agent to explain, in its terminal; the card stays open and its explanation shows on the card. Empty text asks for the whole card in simpler words. */
+    'card.ask': { input: { id: string; text: string }; output: { ok: true } }
     'card.dismiss': { input: { id: string }; output: { ok: true } }
     /** You opened the card in a list: it is no longer new, on every screen. */
     'card.seen': { input: { id: string }; output: { ok: true } }

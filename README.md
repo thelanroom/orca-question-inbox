@@ -25,6 +25,16 @@ since asking, and Sent, not delivered. The panel and the web page filter by proj
 those four marks, and by a search over the summary, questions, agent and workspace. Filters
 narrow what is drawn, never what the tab or the status bar counts.
 
+When a question or an option is unclear, ask the card's agent without going to its terminal: write
+the question in the note box and press Ask agent, or leave the box empty and press Explain to have
+the whole card explained in simpler words. The worker types it into the agent's terminal as
+`Question about card <id> (this is not the answer): ...`. The agent files its explanation with
+`ask-owner.mjs --reply <id> <text file>`, which writes `<id>.<time>.reply.json` beside the card;
+the worker moves it onto the card (`asks` in the card file), notifies you and shows it in the
+panel, the web page and the detail tab. The card stays open the whole time, one question waits at
+a time, and a busy agent gets the question when it stops. An agent that filed its card before
+this existed is told the command in the message itself.
+
 A card closes on its own when its terminal has been gone for a minute. When the agent works again
 before you answer from the list, the card stays open with a Dismiss button: you may have answered
 in the terminal, or typed something unrelated.

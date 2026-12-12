@@ -70,6 +70,18 @@ async function send(card: CardRow): Promise<void> {
   }
 }
 
+/** The note box holds the question; empty, the agent is asked to explain the whole card in simpler words. */
+async function ask(card: CardRow): Promise<void> {
+  try {
+    await plugin.request('card.ask', { id: card.id, text: draftOf(card).note })
+    edit(card, (d) => ({ ...d, note: '' }))
+    update(errors, ({ [card.id]: _, ...rest }) => rest)
+  } catch (e) {
+    update(errors, (all) => ({ ...all, [card.id]: e instanceof Error ? e.message : String(e) }))
+  }
+}
+const asking = (card: CardRow) => !!card.asks?.some((a) => a.reply === undefined)
+
 /** A failure is said in a notification by the worker. */
 const focus = (row: { terminalId: string; peer?: string }) => void plugin.request('terminal.focus', { terminalId: row.terminalId, elsewhere: !!row.peer }).catch(() => {})
 /** A card of this device opens in a tab; one of another device on that device's page, where its media can play. */
@@ -110,6 +122,7 @@ function OpenCard({ card, open }: { card: CardRow; open: boolean }) {
         {card.unread ? <Badge tone="accent">New</Badge> : null}
         {card.overdue ? <Badge tone="danger">Waiting long</Badge> : null}
         {card.state === 'sent' ? <Badge tone="warning">Sent, not delivered</Badge> : card.resumed ? <Badge tone="warning">Maybe answered</Badge> : null}
+        {asking(card) ? <Badge tone="warning">Asked the agent</Badge> : card.asks?.length ? <Badge tone="accent">Explained</Badge> : null}
       </Row>
       <Collapsible
         title={card.summary}
@@ -144,16 +157,27 @@ function OpenCardBody({ card }: { card: CardRow }) {
             onChange={(value) => edit(card, (d) => ({ ...d, choices: d.choices.map((c, k) => (k === i ? Number(value) : c)) }))}
           />
         ))}
+        {card.asks?.map((a) => (
+          <Callout tone="neutral">
+            <Stack gap="xs">
+              {a.text ? <Text size="sm" weight="medium">You asked: {a.text}</Text> : a.reply === undefined ? <Text size="sm" weight="medium">You asked the agent to explain this card.</Text> : null}
+              {a.reply === undefined
+                ? <Text muted size="sm">{a.deliveredAt ? 'Waiting for the agent to explain.' : 'The agent is busy: it gets your question when it stops.'}</Text>
+                : a.reply.split('\n').filter((line) => line.trim()).map((line) => <Text size="sm">{line}</Text>)}
+            </Stack>
+          </Callout>
+        ))}
         {sent ? (
           <Badge tone="warning">Sent, waiting to deliver: the agent is busy</Badge>
         ) : (
-          <Textarea label="Note" labelHidden rows={2} placeholder="A note, or a different answer" value={draft.note}
+          <Textarea label="Note" labelHidden rows={2} placeholder="A note, a different answer, or a question for the agent" value={draft.note}
             onChange={(note) => edit(card, (d) => ({ ...d, note }))} />
         )}
         {card.resumed && !sent ? <Callout tone="warning">The agent has worked since asking. If you already answered in its terminal, dismiss this card.</Callout> : null}
         {error ? <Callout tone="danger">{error}</Callout> : null}
         <Row gap="xs" wrap>
           {sent ? null : <Button onPress={() => send(card)}>Send</Button>}
+          {sent || asking(card) ? null : <Button variant="outline" icon="bot" onPress={() => ask(card)}>{draft.note.trim() ? 'Ask agent' : 'Explain'}</Button>}
           <Button variant="outline" icon="file-text" onPress={() => details(card)}>Details</Button>
           <Button variant="ghost" icon="terminal" onPress={() => focus(card)}>Go to terminal</Button>
           {card.resumed && !sent ? <Button variant="ghost" icon="close" onPress={() => void plugin.request('card.dismiss', { id: card.id })}>Dismiss</Button> : null}

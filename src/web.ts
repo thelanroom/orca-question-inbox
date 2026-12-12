@@ -12,6 +12,7 @@ export type WebApi = {
   /** `own`: this device's cards only, which is what another device asks for. */
   inbox(own: boolean): Promise<Inbox>
   send(input: { id: string; choices: (number | null)[]; note: string }): Promise<unknown>
+  ask(input: { id: string; text: string }): Promise<unknown>
   dismiss(id: string): Promise<unknown>
   seen(id: string): Promise<unknown>
   /** The file a card lists at this position, or null. */
@@ -82,6 +83,7 @@ export function startWeb(options: { host: string; port: number; token: string; a
         res.end(PAGE)
       } else if (route === 'GET api/inbox') json(res, 200, await options.api.inbox(url.searchParams.has('own')))
       else if (route === 'POST api/send') json(res, 200, await options.api.send(await body(req)))
+      else if (route === 'POST api/ask') json(res, 200, await options.api.ask(await body(req)))
       else if (route === 'POST api/dismiss') json(res, 200, await options.api.dismiss((await body(req)).id))
       else if (route === 'POST api/seen') json(res, 200, await options.api.seen((await body(req)).id))
       else if (route === 'GET media') {

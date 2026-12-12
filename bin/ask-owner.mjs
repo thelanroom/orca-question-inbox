@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Files a question card for the owner. Usage: ask-owner.mjs <card.json>   (or JSON on stdin)
+// Explains a card the owner asked about:      ask-owner.mjs --reply <card id> <text file>   (or text on stdin)
 // Input: { summary, detail, questions: [{ question, options: [{ label, effect }], recommended, why }], media?: [] }
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -43,7 +44,29 @@ export function validate(card) {
   return errors
 }
 
+/** The owner asked about a card: the explanation goes beside it as its own file, which the inbox adds to the card. */
+function reply(id, file) {
+  let said
+  try {
+    said = readFileSync(file ?? 0, 'utf8').trim()
+  } catch (e) {
+    console.error(`Could not read the explanation: ${e.message}`)
+    process.exit(2)
+  }
+  if (!/^\d+$/.test(id ?? '') || !existsSync(join(DIR, `${id}.qcard.json`))) {
+    console.error(`No card ${id}: give the number from the owner's question.`)
+    process.exit(1)
+  }
+  if (!said || said.length > 4000) {
+    console.error('Explanation refused: plain words, at most 4000 characters.')
+    process.exit(1)
+  }
+  writeFileSync(join(DIR, `${id}.${Date.now()}.reply.json`), `${JSON.stringify({ text: said, at: Date.now() })}\n`, { flag: 'wx' })
+  console.log(`Explanation filed on card ${id}. End your turn now: the card is still open, and the owner's answer arrives as a message starting "Answer to card ${id}:".`)
+}
+
 export function main() {
+  if (process.argv[2] === '--reply') return reply(process.argv[3], process.argv[4])
   const terminalId = process.env.ORCA_TERMINAL_HANDLE
   const workspaceId = process.env.ORCA_WORKSPACE_ID
   if (!terminalId || !workspaceId) {
@@ -63,7 +86,7 @@ export function main() {
     process.exit(1)
   }
   mkdirSync(DIR, { recursive: true })
-  const numbers = readdirSync(DIR).map((f) => Number.parseInt(f, 10)).filter(Number.isFinite)
+  const numbers = readdirSync(DIR).filter((f) => f.endsWith('.qcard.json')).map((f) => Number.parseInt(f, 10)).filter(Number.isFinite)
   const id = String(Math.max(0, ...numbers) + 1)
   const card = {
     id,
@@ -80,7 +103,8 @@ export function main() {
       recommended: q.recommended,
       why: q.why.trim()
     })),
-    media: input.media ?? []
+    media: input.media ?? [],
+    replyWith: `node "${process.argv[1].replace(/\\/g, "/")}" --reply ${id}`
   }
   writeFileSync(join(DIR, `${id}.qcard.json`), `${JSON.stringify(card, null, 2)}\n`, { flag: 'wx' })
   console.log(

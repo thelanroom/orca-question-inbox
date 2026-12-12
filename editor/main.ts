@@ -84,6 +84,13 @@ function render(card: Card): void {
       if (j + 1 === q.recommended) add(box, 'div', `Why: ${q.why}`, 'muted')
     })
   })
+  if (card.asks?.length) {
+    add(main, 'h2', 'What you asked the agent')
+    for (const ask of card.asks) {
+      if (ask.text) add(main, 'div', `You asked: ${ask.text}`).style.fontWeight = '600'
+      add(main, 'div', ask.reply ?? 'Waiting for the agent to explain.', ask.reply ? 'detail' : 'muted')
+    }
+  }
   if (card.answer?.note) {
     add(main, 'h2', 'Your note')
     add(main, 'div', card.answer.note, 'detail')

@@ -36,8 +36,8 @@ export function startHub(orca: OrcaWorkerApi, options: HubOptions): Backend {
   const peers: Peer[] = options.peers.map((link) => ({ base: link.endsWith('/') ? link : `${link}/`, inbox: null, error: null, misses: 0 }))
   let remoteUrl: string | undefined
   let posted = ''
-  /** Peer cards already announced; null until the first answer, since cards open before are not news. */
-  let known: Set<string> | null = null
+  /** Peer cards already announced, each with how many explanations it had; null until the first answer, since cards open before are not news. */
+  let known: Map<string, number> | null = null
   const local = startLocal(orca, { ...options, changed: () => publish() })
 
   /** A card on another device is named `<peer number>~<its id there>` here. */
@@ -162,6 +162,8 @@ export function startHub(orca: OrcaWorkerApi, options: HubOptions): Backend {
     return result
   }
 
+  const explained = (card: { asks?: { reply?: string }[] }) => card.asks?.filter((a) => a.reply).length ?? 0
+
   /** Tells the open lists and the status bar, and announces cards that are new on another device. */
   function publish(): Inbox {
     const now = merged()
@@ -178,9 +180,11 @@ export function startHub(orca: OrcaWorkerApi, options: HubOptions): Backend {
     if (peers.some((p) => p.inbox)) {
       const theirs = now.open.filter((c) => c.peer)
       for (const card of theirs) {
+        const last = card.asks?.findLast((a) => a.reply)
         if (known && !known.has(card.id)) void orca.host.call('notifications.show', { title: `Question from ${card.device}: ${card.where}`, body: card.summary }).catch(() => {})
+        else if (known && last && explained(card) > known.get(card.id)!) void orca.host.call('notifications.show', { title: `Explanation from ${card.device}: ${card.where}`, body: last.reply!.slice(0, 200) }).catch(() => {})
       }
-      known = new Set(theirs.map((c) => c.id))
+      known = new Map(theirs.map((c) => [c.id, explained(c)]))
     }
     return now
   }
@@ -201,6 +205,7 @@ export function startHub(orca: OrcaWorkerApi, options: HubOptions): Backend {
     return result
   }
   const send = routed('api/send', local.handlers['card.send'])
+  const ask = routed('api/ask', local.handlers['card.ask'])
   const dismiss = routed('api/dismiss', local.handlers['card.dismiss'])
   const seen = routed('api/seen', local.handlers['card.seen'])
   const elsewhere = async (): Promise<never> => {
@@ -228,7 +233,7 @@ export function startHub(orca: OrcaWorkerApi, options: HubOptions): Backend {
           await local.refresh()
           return local.inbox()
         },
-        send, dismiss: (id) => dismiss({ id }), seen: (id) => seen({ id }), media: local.mediaPath
+        send, ask, dismiss: (id) => dismiss({ id }), seen: (id) => seen({ id }), media: local.mediaPath
       }
     })
     remoteUrl = `http://${options.webHost}:${web.port}/${config.token}/`
@@ -259,7 +264,7 @@ export function startHub(orca: OrcaWorkerApi, options: HubOptions): Backend {
         await started
         return getInbox()
       },
-      'card.send': send, 'card.dismiss': dismiss, 'card.seen': seen,
+      'card.send': send, 'card.ask': ask, 'card.dismiss': dismiss, 'card.seen': seen,
       'card.open': (input) => (split(input.id) ? elsewhere() : local.handlers['card.open'](input)),
       'terminal.focus': focus,
       'media.read': local.handlers['media.read']

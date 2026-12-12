@@ -41,5 +41,10 @@ dialog. The owner reads all cards in one list, so the card must stand on its own
 4. The answer arrives as a message starting `Answer to card <id>:`, with one choice per question
    (`Q1 = b (label)`) and an optional note. `see note` means the owner answered that question in
    the note. Act on it.
+5. Before answering, the owner may ask about the card: a message starting
+   `Question about card <id>`. It is not the answer. Write the explanation to a text file, in plain
+   words a person outside the task understands, and run
+   `node "${CLAUDE_SKILL_DIR}/ask-owner.mjs" --reply <id> <file>`. It shows on the card. Then end your
+   turn again without continuing the blocked work: the card is still open.
 
 Outside an Orca terminal the command exits with code 2: ask the owner directly.

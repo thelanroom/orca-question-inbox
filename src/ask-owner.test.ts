@@ -1,6 +1,6 @@
 // The card command: what it refuses, and the file it writes.
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, test } from 'orca/testing'
@@ -111,5 +111,24 @@ test('the skill folder files a card when it is run through a link to it', () => 
     assert.match(result.stdout, /Card 1 filed/)
   } finally {
     rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('--reply files an explanation beside the card it names, and refuses a card that is not there', () => {
+  const t = run(good(), ORCA_ENV)
+  try {
+    assert.match(JSON.parse((t.once(), readFileSync(join(t.cards, '1.qcard.json'), 'utf8'))).replyWith, /^node ".*ask-owner\.mjs" --reply 1$/)
+    const reply = (id: string, text: string) => spawnSync(process.execPath, [CLI, '--reply', id], { encoding: 'utf8', input: text, env: { PATH: process.env.PATH ?? '', QUESTION_INBOX_DIR: t.cards } })
+    const filed = reply('1', 'Merging ships the fix today.\n')
+    assert.equal(filed.status, 0, filed.stderr)
+    assert.match(filed.stdout, /Explanation filed on card 1\. End your turn now/)
+    const [name] = readdirSync(t.cards).filter((f) => f.endsWith('.reply.json'))
+    assert.match(name, /^1\.\d+\.reply\.json$/)
+    assert.equal(JSON.parse(readFileSync(join(t.cards, name), 'utf8')).text, 'Merging ships the fix today.')
+    assert.equal(reply('7', 'x').status, 1)
+    assert.equal(reply('1', '  ').status, 1)
+    assert.match(t.once().stdout, /Card 2 filed/, 'an explanation file does not take a card number')
+  } finally {
+    t.done()
   }
 })

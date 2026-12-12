@@ -32,6 +32,8 @@ export const PAGE = `<!doctype html>
   .warn { color: var(--warn); font-size: 13px; margin-top: 8px; }
   .error { color: #dc2626; font-size: 13px; }
   .detail { white-space: pre-wrap; margin: 8px 0; }
+  .ask { border-left: 3px solid var(--accent); padding: 2px 12px; margin: 10px 0; }
+  .asked { font-weight: 600; }
   img, video { display: block; max-width: 100%; max-height: 70vh; border-radius: 8px; margin: 8px 0 2px; }
   details.more > summary { cursor: pointer; color: var(--accent); margin-top: 8px; }
   details.card > summary { cursor: pointer; list-style: none; }
@@ -76,7 +78,20 @@ function tags(card) {
   if (card.overdue) box.append(el('span', { className: 'tag long' }, 'Waiting long'))
   if (card.state === 'sent') box.append(el('span', { className: 'tag state' }, 'Sent, not delivered'))
   else if (card.state === 'open' && card.resumed) box.append(el('span', { className: 'tag state' }, 'Maybe answered'))
+  if (asking(card)) box.append(el('span', { className: 'tag state' }, 'Asked the agent'))
+  else if (card.asks && card.asks.length) box.append(el('span', { className: 'tag new' }, 'Explained'))
   return box
+}
+
+const asking = (card) => !!(card.asks || []).some((a) => a.reply === undefined)
+// What you asked the agent about a card, and what it said.
+function asks(card) {
+  if (!card.asks || !card.asks.length) return null
+  return el('div', null, ...card.asks.map((a) => el('div', { className: 'ask' },
+    a.text ? el('div', { className: 'asked' }, 'You asked: ' + a.text) : a.reply === undefined ? el('div', { className: 'asked' }, 'You asked the agent to explain this card.') : null,
+    a.reply === undefined
+      ? el('div', { className: 'muted' }, a.deliveredAt ? 'Waiting for the agent to explain.' : 'The agent is busy: it gets your question when it stops.')
+      : el('div', { className: 'detail' }, a.reply))))
 }
 
 function el(tag, props, ...children) {
@@ -146,10 +161,10 @@ function openCard(card, openId) {
         el('div', { className: 'muted' }, o.effect + (recommended ? ' Why: ' + q.why : '')))))
     })
   })
-  box.append(detail(card))
+  box.append(detail(card), asks(card) || '')
   if (sent) box.append(el('div', { className: 'warn' }, 'Sent, waiting to deliver: the agent is busy.'))
   else {
-    const note = el('textarea', { placeholder: 'A note, or a different answer', value: draft.note })
+    const note = el('textarea', { placeholder: 'A note, a different answer, or a question for the agent', value: draft.note })
     note.addEventListener('input', () => { draft.note = note.value })
     const send = el('button', { className: 'primary' }, 'Send')
     send.addEventListener('click', async () => {
@@ -158,6 +173,17 @@ function openCard(card, openId) {
       catch (e) { error.textContent = e.message; send.disabled = false }
     })
     const row = el('div', { className: 'row' }, send)
+    if (!asking(card)) {
+      // The note box holds the question; empty, the agent explains the whole card in simpler words.
+      const ask = el('button', null, draft.note.trim() ? 'Ask agent' : 'Explain')
+      note.addEventListener('input', () => { ask.textContent = note.value.trim() ? 'Ask agent' : 'Explain' })
+      ask.addEventListener('click', async () => {
+        ask.disabled = true
+        try { await post('api/ask', { id: card.id, text: draft.note }); draft.note = ''; await refresh(true) }
+        catch (e) { error.textContent = e.message; ask.disabled = false }
+      })
+      row.append(ask)
+    }
     if (card.resumed) {
       box.append(el('div', { className: 'warn' }, 'The agent has worked since asking. If you already answered in its terminal, dismiss this card.'))
       const dismiss = el('button', null, 'Dismiss')
@@ -179,7 +205,7 @@ function historyCard(card) {
     })
     if (card.answer.note) box.append(el('div', { className: 'muted' }, 'Note: ' + card.answer.note))
   }
-  box.append(detail(card))
+  box.append(detail(card), asks(card) || '')
   return box
 }
 

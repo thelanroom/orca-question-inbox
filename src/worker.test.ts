@@ -651,19 +651,50 @@ test('with the web page off (no Tailscale) the inbox still holds only JSON value
   assert.deepEqual(JSON.parse(JSON.stringify(now)), now)
 })
 
-/** A stand-in CLI that knows two paired Orcas; only `env-mac` has the terminal. */
-function pairedCli(environments: string[]): void {
-  const path = join(dir, '..', 'orca-paired.mjs')
-  writeFileSync(path, `${recorder(sentLog)}const a = process.argv.slice(2)\nif (a[0] === 'environment') console.log(JSON.stringify({ result: { environments: ${JSON.stringify(environments.map((id) => ({ id })))} } }))\nelse if (a[a.indexOf('--environment') + 1] !== 'env-mac') process.exit(1)\n`)
+/**
+ * A stand-in install: a CLI that knows the paired Orcas, of which only `env-mac` has the terminal, and
+ * the runtime client beside it, which records what this Orca is asked to show.
+ */
+function pairedCli(environments: string[], navigated = true): void {
+  const root = join(dir, '..')
+  const client = join(root, 'app.asar.unpacked', 'out', 'cli', 'runtime')
+  mkdirSync(client, { recursive: true })
+  mkdirSync(join(root, 'bin'), { recursive: true })
+  writeFileSync(join(client, 'client.js'), `const { appendFileSync } = require('node:fs')
+exports.RuntimeClient = class { async call(method, p) {
+  appendFileSync(${JSON.stringify(sentLog)}, [method, p.executionHostId, p.worktreeId, p.tabId, p.leafId].join(' ') + '\\n')
+  return { result: { reveal: { navigated: ${navigated} } } }
+} }
+`)
+  const path = join(root, 'bin', 'orca.mjs')
+  writeFileSync(path, `${recorder(sentLog)}const a = process.argv.slice(2)
+if (a[0] === 'environment') console.log(JSON.stringify({ result: { environments: ${JSON.stringify(environments.map((id) => ({ id })))} } }))
+else if (a[a.indexOf('--environment') + 1] !== 'env-mac') process.exit(1)
+else console.log(JSON.stringify({ result: { terminal: { worktreeId: 'repo::/w', tabId: 'tab', leafId: 'leaf' } } }))
+`)
   process.env.QUESTION_INBOX_ORCA = path
 }
+const there = () => worker.request('terminal.focus', { terminalId: 'term-there', elsewhere: true })
 
-test('Go on a terminal of another device asks each paired Orca until one shows it', async () => {
+test('Go on a terminal of another device finds the paired Orca that has it and shows it in this window', async () => {
   pairedCli(['env-other', 'env-mac'])
   await start()
-  assert.deepEqual(await worker.request('terminal.focus', { terminalId: 'term-there', elsewhere: true }), { ok: true })
-  assert.deepEqual(sent(), ['environment list --json', 'terminal switch --environment env-other --terminal term-there --json', 'terminal switch --environment env-mac --terminal term-there --json'])
+  assert.deepEqual(await there(), { ok: true })
+  assert.equal(sent()[0], 'environment list --json')
+  assert.equal(sent().at(-1), 'terminal.reveal runtime:env-mac repo::/w tab leaf')
+  assert.deepEqual(await there(), { ok: true })
+  assert.deepEqual(
+    sent().filter((line) => line.startsWith('environment') || line.includes('env-mac --terminal')),
+    ['environment list --json', 'terminal show --environment env-mac --terminal term-there --json', 'terminal show --environment env-mac --terminal term-there --json'],
+    'the second click does not read the list of paired Orcas again'
+  )
   assert.deepEqual(worker.host.callsOf('terminal.focus'), [], 'this Orca is not asked for a terminal it does not have')
+})
+
+test('Go on a terminal of another device says so when this Orca cannot show it', async () => {
+  pairedCli(['env-mac'], false)
+  await start()
+  await assert.rejects(there(), /could not show it/)
 })
 
 test('Go on a terminal of another device says so when no paired Orca has it', async () => {

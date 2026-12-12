@@ -3,8 +3,9 @@
 // device, read through its web page (web.ts). It also serves this device's page to the others.
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { Backend } from './backend'
 import { startLocal, type LocalOptions } from './local'
@@ -62,23 +63,68 @@ export function startHub(orca: OrcaWorkerApi, options: HubOptions): Backend {
   const orcaCli = (...args: string[]) =>
     new Promise<string>((resolve, reject) => {
       const cli = options.cli as string
-      execFile(cli.endsWith('.mjs') ? process.execPath : cli, [...(cli.endsWith('.mjs') ? [cli] : []), ...args, '--json'], { timeout: CLI_TIMEOUT_MS }, (error, stdout) => (error ? reject(error) : resolve(stdout)))
+      execFile(cli.endsWith('.mjs') ? process.execPath : cli, [...(cli.endsWith('.mjs') ? [cli] : []), ...args, '--json'], { timeout: CLI_TIMEOUT_MS }, (error, stdout) => (error ? reject(new Error(`${error.message.trim()} ${stdout}`)) : resolve(stdout)))
     })
 
-  /** A terminal of another device shows here only through Orca's own pairing: each paired Orca is asked for it in turn. */
-  const focus: Backend['handlers']['terminal.focus'] = async (input) => {
-    if (!input.elsewhere) return local.handlers['terminal.focus'](input)
+  /**
+   * Shows a paired Orca's terminal in this window. `terminal switch --environment` is no use for this:
+   * it turns that device's own window to the terminal and leaves ours alone. So ask this Orca to reveal
+   * it, which only the runtime client that ships beside the CLI can do.
+   */
+  async function reveal(environmentId: string, terminal: { worktreeId: string; tabId: string; leafId: string }): Promise<boolean> {
+    const file = join(dirname(options.cli as string), '..', 'app.asar.unpacked', 'out', 'cli', 'runtime', 'client.js')
+    const { RuntimeClient } = createRequire(file)(file)
+    const here = new RuntimeClient(undefined, CLI_TIMEOUT_MS, null, null)
+    const { worktreeId, tabId, leafId } = terminal
+    const answer = await here.call('terminal.reveal', { worktreeId, tabId, leafId, executionHostId: `runtime:${encodeURIComponent(environmentId)}` })
+    return answer.result.reveal.navigated === true
+  }
+
+  /** The paired Orcas, remembered after the first read so that a click does not wait for the list again. */
+  let paired: string[] | undefined
+  async function pairedOrcas(): Promise<string[]> {
     try {
-      const paired: { id: string }[] = options.cli ? JSON.parse(await orcaCli('environment', 'list')).result.environments : []
-      for (const { id } of paired) {
-        if (await orcaCli('terminal', 'switch', '--environment', id, '--terminal', input.terminalId).then(() => true, () => false)) return { ok: true as const }
-      }
+      const list: { id: string }[] = options.cli ? JSON.parse(await orcaCli('environment', 'list')).result.environments : []
+      paired = list.length ? list.map(({ id }) => id) : undefined
     } catch (e) {
+      paired = undefined
       orca.log(`paired Orca list failed: ${e}`)
     }
-    const body = 'It is on another device. Pair this Orca with that device to jump to its terminals from here.'
-    void orca.host.call('notifications.show', { title: 'Cannot show that terminal', body }).catch(() => {})
-    throw new Error(body)
+    return paired ?? []
+  }
+
+  /** A terminal of another device shows here only through Orca's own pairing: the paired Orcas are asked for it. */
+  const focus: Backend['handlers']['terminal.focus'] = async (input) => {
+    if (!input.elsewhere) return local.handlers['terminal.focus'](input)
+    const fail = (body: string): never => {
+      void orca.host.call('notifications.show', { title: 'Cannot show that terminal', body }).catch(() => {})
+      throw new Error(body)
+    }
+    // Every paired Orca is asked at once and the first that has the terminal wins: a click must not
+    // wait for the devices that do not have it.
+    const find = (ids: string[]) =>
+      new Promise<{ id: string; terminal: Parameters<typeof reveal>[1] } | null>((resolve) => {
+        let left = ids.length
+        if (!left) resolve(null)
+        for (const id of ids) {
+          void orcaCli('terminal', 'show', '--environment', id, '--terminal', input.terminalId)
+            .then((out) => JSON.parse(out).result.terminal, () => null)
+            .then((terminal) => (terminal ? resolve({ id, terminal }) : --left || resolve(null)))
+        }
+      })
+    const remembered = paired
+    let found = await find(remembered ?? (await pairedOrcas()))
+    // The remembered list may be older than a pairing: read it again before giving up.
+    if (!found && remembered) found = await find(await pairedOrcas())
+    if (found) {
+      const { id, terminal } = found
+      const shown = await reveal(id, terminal).catch((e) => {
+        orca.log(`reveal of ${input.terminalId} failed: ${e}`)
+        return false
+      })
+      return shown ? { ok: true as const } : fail('Found it on the other device, but this Orca could not show it.')
+    }
+    return fail('It is on another device. Pair this Orca with that device to jump to its terminals from here.')
   }
 
   async function fetchPeers(): Promise<void> {

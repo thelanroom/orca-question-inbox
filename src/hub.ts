@@ -1,6 +1,7 @@
 /// <reference types="node" />
 // One inbox over several devices: this device's own cards (local.ts) plus those of each linked
 // device, read through its web page (web.ts). It also serves this device's page to the others.
+import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -16,6 +17,7 @@ const PEER_TIMEOUT_MS = 4000
 const MISSES = 3
 const HISTORY = 50
 const WEB_PORT = 47821
+const CLI_TIMEOUT_MS = 8000
 
 export type HubOptions = Omit<LocalOptions, 'changed'> & {
   /** The links of the other devices' web pages. */
@@ -54,6 +56,29 @@ export function startHub(orca: OrcaWorkerApi, options: HubOptions): Backend {
     const answer = await res.json()
     if (!res.ok) throw new Error(answer.error ?? 'The other device refused the request.')
     return answer
+  }
+
+  /** Runs the Orca CLI and gives its output. A `.mjs` is the tests' stand-in. */
+  const orcaCli = (...args: string[]) =>
+    new Promise<string>((resolve, reject) => {
+      const cli = options.cli as string
+      execFile(cli.endsWith('.mjs') ? process.execPath : cli, [...(cli.endsWith('.mjs') ? [cli] : []), ...args, '--json'], { timeout: CLI_TIMEOUT_MS }, (error, stdout) => (error ? reject(error) : resolve(stdout)))
+    })
+
+  /** A terminal of another device shows here only through Orca's own pairing: each paired Orca is asked for it in turn. */
+  const focus: Backend['handlers']['terminal.focus'] = async (input) => {
+    if (!input.elsewhere) return local.handlers['terminal.focus'](input)
+    try {
+      const paired: { id: string }[] = options.cli ? JSON.parse(await orcaCli('environment', 'list')).result.environments : []
+      for (const { id } of paired) {
+        if (await orcaCli('terminal', 'switch', '--environment', id, '--terminal', input.terminalId).then(() => true, () => false)) return { ok: true as const }
+      }
+    } catch (e) {
+      orca.log(`paired Orca list failed: ${e}`)
+    }
+    const body = 'It is on another device. Pair this Orca with that device to jump to its terminals from here.'
+    void orca.host.call('notifications.show', { title: 'Cannot show that terminal', body }).catch(() => {})
+    throw new Error(body)
   }
 
   async function fetchPeers(): Promise<void> {
@@ -190,7 +215,7 @@ export function startHub(orca: OrcaWorkerApi, options: HubOptions): Backend {
       },
       'card.send': send, 'card.dismiss': dismiss, 'card.seen': seen,
       'card.open': (input) => (split(input.id) ? elsewhere() : local.handlers['card.open'](input)),
-      'terminal.focus': local.handlers['terminal.focus'],
+      'terminal.focus': focus,
       'media.read': local.handlers['media.read']
     },
     onStatus: local.onStatus,

@@ -70,7 +70,8 @@ async function send(card: CardRow): Promise<void> {
   }
 }
 
-const focus = (terminalId: string) => void plugin.request('terminal.focus', { terminalId })
+/** A failure is said in a notification by the worker. */
+const focus = (row: { terminalId: string; peer?: string }) => void plugin.request('terminal.focus', { terminalId: row.terminalId, elsewhere: !!row.peer }).catch(() => {})
 /** A card of this device opens in a tab; one of another device on that device's page, where its media can play. */
 const details = (card: CardRow) => {
   if (card.peer) void shell.openExternal(`${card.peer}#card-${card.localId}`)
@@ -154,7 +155,7 @@ function OpenCardBody({ card }: { card: CardRow }) {
         <Row gap="xs" wrap>
           {sent ? null : <Button onPress={() => send(card)}>Send</Button>}
           <Button variant="outline" icon="file-text" onPress={() => details(card)}>Details</Button>
-          {card.peer ? null : <Button variant="ghost" icon="terminal" onPress={() => focus(card.terminalId)}>Go to terminal</Button>}
+          <Button variant="ghost" icon="terminal" onPress={() => focus(card)}>Go to terminal</Button>
           {card.resumed && !sent ? <Button variant="ghost" icon="close" onPress={() => void plugin.request('card.dismiss', { id: card.id })}>Dismiss</Button> : null}
         </Row>
       </Stack>
@@ -260,11 +261,9 @@ export default function Panel() {
                   </Stack>
                 ))}
                 <Text muted size="xs">Asked in the terminal's own dialog: answer it there.</Text>
-                {row.peer ? null : (
-                  <Row>
-                    <Button variant="outline" icon="terminal" onPress={() => focus(row.terminalId)}>Go to terminal</Button>
-                  </Row>
-                )}
+                <Row>
+                  <Button variant="outline" icon="terminal" onPress={() => focus(row)}>Go to terminal</Button>
+                </Row>
               </Stack>
             </Card>
           ))}
@@ -276,7 +275,7 @@ export default function Panel() {
                     <Text muted size="sm" truncate>
                       {row.needsYou ? 'Needs you' : 'Stopped'} · {row.where} · {row.agent} · <RelativeTime at={row.since} />
                     </Text>
-                    {row.peer ? null : <Button variant="ghost" size="sm" icon="terminal" onPress={() => focus(row.terminalId)}>Go</Button>}
+                    <Button variant="ghost" size="sm" icon="terminal" onPress={() => focus(row)}>Go</Button>
                   </Row>
                 ))}
               </Stack>

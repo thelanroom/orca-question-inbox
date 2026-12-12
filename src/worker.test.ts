@@ -650,3 +650,25 @@ test('with the web page off (no Tailscale) the inbox still holds only JSON value
   assert.equal('remoteUrl' in now, false)
   assert.deepEqual(JSON.parse(JSON.stringify(now)), now)
 })
+
+/** A stand-in CLI that knows two paired Orcas; only `env-mac` has the terminal. */
+function pairedCli(environments: string[]): void {
+  const path = join(dir, '..', 'orca-paired.mjs')
+  writeFileSync(path, `${recorder(sentLog)}const a = process.argv.slice(2)\nif (a[0] === 'environment') console.log(JSON.stringify({ result: { environments: ${JSON.stringify(environments.map((id) => ({ id })))} } }))\nelse if (a[a.indexOf('--environment') + 1] !== 'env-mac') process.exit(1)\n`)
+  process.env.QUESTION_INBOX_ORCA = path
+}
+
+test('Go on a terminal of another device asks each paired Orca until one shows it', async () => {
+  pairedCli(['env-other', 'env-mac'])
+  await start()
+  assert.deepEqual(await worker.request('terminal.focus', { terminalId: 'term-there', elsewhere: true }), { ok: true })
+  assert.deepEqual(sent(), ['environment list --json', 'terminal switch --environment env-other --terminal term-there --json', 'terminal switch --environment env-mac --terminal term-there --json'])
+  assert.deepEqual(worker.host.callsOf('terminal.focus'), [], 'this Orca is not asked for a terminal it does not have')
+})
+
+test('Go on a terminal of another device says so when no paired Orca has it', async () => {
+  pairedCli(['env-other'])
+  await start()
+  await assert.rejects(worker.request('terminal.focus', { terminalId: 'term-there', elsewhere: true }), /Pair this Orca/)
+  assert.deepEqual(worker.host.callsOf('notifications.show').at(-1), { title: 'Cannot show that terminal', body: 'It is on another device. Pair this Orca with that device to jump to its terminals from here.' })
+})

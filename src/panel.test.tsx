@@ -165,11 +165,12 @@ test('with two devices each row is tagged with its device and the device filter 
   assert.deepEqual(titles(drawn), ['Summary of card 1', 'Summary of card 2'], 'the stopped agent is on the PC')
 })
 
-test('a card of another device has no Go to terminal, and its Details open on that device\'s page', async () => {
-  const host = mockHost({ requests: { 'inbox.get': twoDevices(), 'card.seen': { ok: true } } })
+test('a card of another device goes to its terminal as one elsewhere, and its Details open on that device\'s page', async () => {
+  const host = mockHost({ requests: { 'inbox.get': twoDevices(), 'card.seen': { ok: true }, 'terminal.focus': { ok: true } } })
   const drawn = await mount(panel, { host })
   await drawn.toggle(drawn.findAll({ type: 'Collapsible' })[2])
-  assert.equal(drawn.find({ type: 'Button', text: 'Go to terminal' }), null)
+  await drawn.press({ type: 'Button', text: 'Go to terminal' })
+  assert.ok(JSON.stringify(host.callsOf('plugin.request').at(-1)).includes('"elsewhere":true'))
   await drawn.press({ type: 'Button', text: 'Details' })
   assert.deepEqual(host.callsOf('shell.openExternal'), [{ url: 'http://pc/secret/#card-3' }])
 })

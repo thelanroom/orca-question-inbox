@@ -52,7 +52,7 @@ device's (`src/local.ts`). Each row carries its device, named by the setting "Th
 name" (default Mac, PC or Linux). With more than one device the lists show a device tag and a
 device filter. A card of another device has the id `<link number>~<its id there>`: Send, Dismiss
 and "seen" go to the device where the card lives, which types the answer into its own terminal;
-Details opens that device's page, and there is no "Go to terminal".
+Details opens that device's page, and "Go to terminal" works when this Orca is paired with that device's Orca (the plugin asks each paired Orca for the terminal).
 
 A list never waits for another device. One that misses three checks in a row is named above the
 list and its cards leave the list until it answers again.

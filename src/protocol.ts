@@ -82,7 +82,8 @@ declare module 'orca' {
     /** You opened the card in a list: it is no longer new, on every screen. */
     'card.seen': { input: { id: string }; output: { ok: true } }
     'card.open': { input: { id: string }; output: { ok: true } }
-    'terminal.focus': { input: { terminalId: string }; output: { ok: true } }
+    /** `elsewhere`: the terminal is on another device, shown here through Orca's own pairing with it. */
+    'terminal.focus': { input: { terminalId: string; elsewhere?: boolean }; output: { ok: true } }
     /** One chunk of a media file a card lists, base64; `size` is the whole file's length. */
     'media.read': { input: { path: string; offset: number }; output: { base64: string; size: number } }
   }

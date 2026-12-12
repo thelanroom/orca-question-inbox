@@ -640,3 +640,13 @@ test('without the CLI a refused answer leaves the question open and says so', as
   assert.equal(stored('1').answer, undefined)
   assert.deepEqual(worker.host.callsOf('notifications.show').at(-1), { title: 'Answer to card 1 was not delivered', body: 'The card is open again: answer it once more.' })
 })
+
+test('with the web page off (no Tailscale) the inbox still holds only JSON values', async () => {
+  process.env.QUESTION_INBOX_WEB_HOST = ''
+  await start()
+  write(card('1'))
+  const now = await inbox()
+  assert.equal(now.open.length, 1)
+  assert.equal('remoteUrl' in now, false)
+  assert.deepEqual(JSON.parse(JSON.stringify(now)), now)
+})

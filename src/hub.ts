@@ -73,7 +73,7 @@ export function startHub(orca: OrcaWorkerApi, options: HubOptions): Backend {
 
   function merged(): Inbox {
     const all = local.inbox()
-    const result: Inbox = { ...all, open: [...all.open], history: [...all.history], dialogs: [...all.dialogs], waiting: [...all.waiting], remoteUrl, devices: [...all.devices], unreachable: [] }
+    const result: Inbox = { ...all, open: [...all.open], history: [...all.history], dialogs: [...all.dialogs], waiting: [...all.waiting], devices: [...all.devices], unreachable: [] }
     peers.forEach((peer, n) => {
       if (!peer.inbox) return void (peer.error && result.unreachable.push(peer.error))
       const there = <T extends object>(row: T) => ({ ...row, peer: peer.base })
@@ -83,6 +83,8 @@ export function startHub(orca: OrcaWorkerApi, options: HubOptions): Backend {
       result.waiting.push(...peer.inbox.waiting.map(there))
       result.devices.push(...peer.inbox.devices.filter((d) => !result.devices.includes(d)))
     })
+    // Orca refuses an answer with an undefined value in it, so the key exists only while the page is on.
+    if (remoteUrl) result.remoteUrl = remoteUrl
     result.open.sort((a, b) => a.createdAt - b.createdAt)
     result.history.sort((a, b) => (b.closedAt ?? b.answer?.sentAt ?? 0) - (a.closedAt ?? a.answer?.sentAt ?? 0))
     result.history = result.history.slice(0, HISTORY)
